@@ -123,6 +123,29 @@ function createCounts(services, { masters, whAccess, engine }) {
   }
 
   /** ترحيل الفروق: تسوية زيادة وتسوية عجز عبر المحرك المركزي (مستندات مصدرها الجرد ومرتبطة به). */
+  /**
+   * [م8] تاريخ مستند تسوية الجرد: الافتراضي تاريخ جلسة الجرد؛ وإن وُجدت حركات لاحقة على الأصناف ذات الفروق فلا ترحيل قبل آخرها
+   * (قاعدة منع الترحيل بأثر رجعي في المخزون) فيصبح الافتراضي تاريخ آخر حركة مع بيان السبب. لا يُستخدم تاريخ التنفيذ بصمت أبدًا.
+   */
+  function postInfo(ctx, c) {
+    let earliest = c.count_date; const later = [];
+    for (const l of db.prepare('SELECT * FROM inv_count_lines WHERE count_id = ? AND final_qty IS NOT NULL').all(c.id)) {
+      if (D.isZero(D.sub(l.final_qty, l.system_qty))) continue;
+      const p = db.prepare('SELECT last_move_id FROM inv_pools WHERE item_id = ? AND warehouse_id = ? AND batch_key = ?').get(l.item_id, c.warehouse_id, l.batch_id || 0);
+      const last = p ? db.prepare('SELECT move_date FROM inv_moves WHERE id = ?').get(p.last_move_id).move_date : null;
+      if (last && last > earliest) { earliest = last; later.push({ itemId: l.item_id, lastMovementDate: last }); }
+    }
+    const policy = db.prepare('SELECT allow_post_date_change a FROM inv_count_policy WHERE id = 1').get();
+    const period = services.fiscal.periodFor(earliest);
+    return { countDate: c.count_date, defaultDate: earliest, reason: earliest === c.count_date ? 'COUNT_DATE' : 'LATER_MOVEMENTS', laterMovements: later, today: today(),
+      canChangeDate: policy.a === 1 && ctx.access.can('inventory_counts.change_post_date'), dateChangeEnabled: policy.a === 1,
+      periodOpen: !!(period && period.status === 'open') };
+  }
+  function postPreview(ctx, id) {
+    const c = countRow(ctx, id);
+    if (c.status !== 'approved') fail(409, 'COUNT_STATE', 'الجرد غير معتمد', { status: c.status });
+    return postInfo(ctx, c);
+  }
   function post(ctx, id, body = {}) {
     need(ctx, 'inventory_counts.post');
     const d = validator(body).str('date', { pattern: /^\d{4}-\d{2}-\d{2}$/ }).done();
@@ -132,7 +155,15 @@ function createCounts(services, { masters, whAccess, engine }) {
       const c = countRow(ctx, id);
       ctx.access.assertBranch(c.branch_id);
       if (c.status !== 'approved') fail(409, 'COUNT_STATE', 'الجرد غير معتمد', { status: c.status });
-      const date = d.date || today();
+      const info = postInfo(ctx, c);
+      const date = d.date || info.defaultDate;
+      if (date !== info.defaultDate) {
+        if (!info.dateChangeEnabled) fail(409, 'COUNT_DATE_CHANGE_DISABLED', 'تغيير تاريخ مستند تسوية الجرد غير مفعّل في الإعدادات', { defaultDate: info.defaultDate });
+        need(ctx, 'inventory_counts.change_post_date');
+        if (date < c.count_date) fail(409, 'COUNT_POST_BEFORE_COUNT', 'تاريخ التسوية لا يسبق تاريخ جلسة الجرد', { countDate: c.count_date });
+        if (date < info.defaultDate) fail(409, 'BACKDATED_MOVEMENT', 'لا ترحيل بتاريخ أقدم من آخر حركة على الأصناف', { lastMovementDate: info.defaultDate, date });
+      }
+      if (date > today()) fail(409, 'FUTURE_DATE', 'تاريخ المستند بعد اليوم', { date });
       const costs = body.costs && typeof body.costs === 'object' ? body.costs : {};
       const ins = []; const outs = [];
       for (const l of db.prepare('SELECT * FROM inv_count_lines WHERE count_id = ? ORDER BY id').all(id)) {
@@ -155,7 +186,8 @@ function createCounts(services, { masters, whAccess, engine }) {
         docs.push(engine.post(ctx, docId, {}, { internal: true, countId: c.id }));
       }
       db.prepare("UPDATE inv_counts SET status = 'posted', posted_by = ?, posted_at = ? WHERE id = ?").run(ctx.user.id, now(), id);
-      audit.fromCtx(ctx, { action: 'inventory.count_posted', source: 'inventory', entityType: 'inv_count', entityId: id, details: { number: c.number, documents: docs.map((x) => x.number), surplusLines: ins.length, shortageLines: outs.length } });
+      audit.fromCtx(ctx, { action: 'inventory.count_posted', source: 'inventory', entityType: 'inv_count', entityId: id, details: { number: c.number, documents: docs.map((x) => x.number), surplusLines: ins.length, shortageLines: outs.length,
+        countDate: c.count_date, postDate: date, defaultDate: info.defaultDate, dateReason: info.reason, ...(date !== info.defaultDate ? { dateChanged: true } : {}) } });
       const result = { ...get(ctx, id), documents: docs };
       engine.remember(ctx, body.idempotencyKey, 'count_post', result);
       return result;
@@ -177,10 +209,10 @@ function createCounts(services, { masters, whAccess, engine }) {
         differenceValue: diff != null && l.unit_cost != null ? D.commit(D.mul(diff, l.unit_cost), 'amount', services.ledger.baseCurrency().code) : null,
         added: l.added === 1, entries: entries.map((e) => ({ round: e.round, qty: e.qty, by: e.username, at: e.counted_at })) };
     });
-    const docs = db.prepare('SELECT id, number, doc_type docType, total_value totalValue, gl_number glNumber FROM inv_documents WHERE count_id = ? AND status = \'posted\' ORDER BY id').all(id);
+    const docs = db.prepare('SELECT id, number, doc_type docType, doc_date docDate, total_value totalValue, gl_number glNumber FROM inv_documents WHERE count_id = ? AND status = \'posted\' ORDER BY id').all(id);
     return { id: c.id, number: c.number, branchId: c.branch_id, warehouseId: c.warehouse_id, warehouseCode: wh.code, warehouseNameAr: wh.name_ar, warehouseNameEn: wh.name_en,
       groupId: c.group_id, countDate: c.count_date, status: c.status, blind: c.blind === 1, freeze: c.freeze === 1, cutoffAt: c.cutoff_at, snapshotMoveId: c.snapshot_move_id,
-      systemHidden: hide, notes: c.notes, cancelReason: c.cancel_reason, lines, documents: docs };
+      systemHidden: hide, notes: c.notes, cancelReason: c.cancel_reason, lines, documents: docs, postDate: docs.length ? docs[0].docDate : null };
   }
   function list(ctx, q = {}) {
     const w = []; const p = [];
@@ -190,7 +222,7 @@ function createCounts(services, { masters, whAccess, engine }) {
     return db.prepare(`SELECT c.id, c.number, c.count_date countDate, c.status, c.blind, c.freeze, w.code warehouseCode, (SELECT count(*) FROM inv_count_lines l WHERE l.count_id = c.id) lines
       FROM inv_counts c JOIN inv_warehouses w ON w.id = c.warehouse_id WHERE ${w.join(' AND ')} ORDER BY c.id DESC LIMIT 500`).all(...p).map((r) => ({ ...r, blind: r.blind === 1, freeze: r.freeze === 1 }));
   }
-  return { create, addLine, enter, submit, reopen, approve, cancel, post, get, list };
+  return { create, addLine, enter, submit, reopen, approve, cancel, post, postPreview, get, list };
 }
 
 module.exports = { createCounts };

@@ -67,10 +67,12 @@ module.exports = {
         for (const s of r.sections) {
           push(t('fs.activity.' + s.key), null);
           if (s.key === 'operating') push(t('fs.netIncome'), r.netIncome, 1);
+          if (s.key === 'operating' && s.nonCashAdjustment && s.nonCashAdjustment.values.some((v) => v.value !== '0')) push(t('fs.nonCashAdjustment'), s.nonCashAdjustment, 1);
           s.rows.forEach((a) => acc(a, 1));
           push(t('fs.totalOf', { item: t('fs.activity.' + s.key) }), s);
         }
         push(t('fs.netChange'), r.netChange); push(t('fs.openingCash'), r.openingCash); push(t('fs.closingCash'), r.closingCash);
+        if (r.nonCash && r.nonCash.length) { push(t('fs.nonCashHead'), null); r.nonCash.forEach((a) => acc(a, 1)); }
       }
       const company = services.company.get() || {};
       const scope = r.scope.all ? t('ledger.allBranches') : r.scope.branches.map((b) => `${b.code} ${nm(b)}`).join(' / ');

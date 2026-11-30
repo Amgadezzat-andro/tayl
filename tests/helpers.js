@@ -6,6 +6,11 @@ const { loadConfig } = require('../server/core/config');
 const { createLogger } = require('../server/core/logger');
 const { createApp } = require('../server/app');
 
+// [م8] الاختبارات لا تعتمد على ساعة الجهاز: البيانات الاختبارية مؤرخة في 2026، والخادم يرفض المستندات المستقبلية،
+// فتاريخ «اليوم» في كل نسخ البرنامج الاختبارية (ومنها العمليات المنفصلة الموروثة لهذه البيئة) ثابت.
+process.env.TAYL_TEST = '1';
+process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
+
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tayl-test-'));
 const silent = createLogger({});
 
@@ -15,9 +20,11 @@ async function startApp(extra = {}) {
   const app = await createApp({ config, logger: silent, modules: extra.modules });
   const addr = await app.listen();
   const base = `http://127.0.0.1:${addr.port}`;
-  return { app, dir, base, config, stop: async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
+  return { app, dir, base, config, stop: async () => { await app.close(); rmDir(dir); } };
 }
-module.exports = { tmpDir, silent, startApp };
+/** حذف مجلد اختبار مؤقت بمحاولات (Windows يقفل الملفات لحظيًا: مضاد الفيروسات/الفهرسة) — فشل التنظيف لا يُفشل الاختبار. */
+function rmDir(dir) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* يبقى في مجلد المؤقتات */ } }
+module.exports = { tmpDir, silent, startApp, rmDir };
 
 // ── المرحلة 1: عميل HTTP يحتفظ بكوكي الجلسة ورمز CSRF (كما يفعل المتصفح) ──
 function client(base) {

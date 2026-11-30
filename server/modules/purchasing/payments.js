@@ -145,6 +145,8 @@ function createPayments(services, C, I) {
         const t = treasuryOk(ctx, p.treasury_id, p.branch_id, p.currency_id, p.payment_method_id);
         if (!t.account_id) fail(409, 'TREASURY_ACCOUNT_MISSING', 'الخزينة غير مرتبطة بحساب محاسبي', { treasury: t.code });
         C.preflight(ctx, p.branch_id, p.pay_date);
+        // المرحلة 8: الصرف يمر بمحرك الخزينة — التحقق من المتاح/السحب على المكشوف (تجاوز بصلاحية وسبب)
+        if (services.cashBank) services.cashBank.assertAvailable(ctx, t, p.amount, { reason: body.overdraftReason, docLabel: `pur_payment:${id}` });
         if (p.reference) {
           const dup = db.prepare("SELECT number FROM pur_payments WHERE treasury_id = ? AND status = 'posted' AND upper(trim(reference)) = upper(trim(?)) AND id <> ?").get(p.treasury_id, p.reference, id);
           if (dup) fail(409, 'DUPLICATE_PAYMENT_REFERENCE', 'مرجع السند (رقم الشيك/التحويل) مستخدم من قبل على نفس الخزينة', { existing: dup.number });
@@ -178,6 +180,9 @@ function createPayments(services, C, I) {
         gl.push(C.fcLine('treasury', t.account_id, p, D.canonical(D.neg(p.amount)), D.canonical(D.neg(PB))));
         gl.push(...fxLines(fxTotal));
         const j = C.postJournal(ctx, { sourceKind: 'payment', sourceId: id, branchId: p.branch_id, date: p.pay_date, description: `سند صرف مورد ${num.number} — ${s.code}`, lines: gl });
+        // حركة دفتر الخزينة مرتبطة بقيد المشتريات نفسه (لا قيد خزينة إضافي ⇒ لا ازدواج)
+        if (services.cashBank) services.cashBank.recordExternal(ctx, { treasuryId: t.id, date: p.pay_date, direction: 'out', amountFc: p.amount, amountBase: PB, sourceKind: 'supplier_payment', sourceId: id,
+          glSourceType: 'purchasing', glSourceId: j.journalId, glNumber: j.glNumber, reference: p.reference, description: `سند صرف مورد ${num.number} — ${s.code}` });
         db.prepare(`UPDATE pur_payments SET status = 'posted', number = ?, series_id = ?, fiscal_year_id = ?, fiscal_period_id = ?, base_amount = ?, journal_id = ?, posted_by = ?, posted_at = ${stamp} WHERE id = ?`)
           .run(num.number, num.seriesId, num.fiscalYearId, services.fiscal.assertOpen(p.pay_date).id, PB, j.journalId, ctx.user.id, id);
         for (const x of sets) {
@@ -203,7 +208,9 @@ function createPayments(services, C, I) {
         const date = d.date || (C.today() > p.pay_date ? C.today() : p.pay_date);
         if (date < p.pay_date) fail(409, 'REVERSAL_DATE', 'تاريخ العكس لا يسبق تاريخ السند');
         C.preflight(ctx, p.branch_id, date);
+        if (services.cashBank) services.cashBank.assertUnmatched('supplier_payment', id);
         const j = C.reverseJournal(ctx, p.journal_id, { date, description: `عكس سند صرف ${p.number}` });
+        if (services.cashBank) services.cashBank.reverseMoves('supplier_payment', id, { date, glSourceType: 'purchasing', glSourceId: j.journalId, glNumber: j.glNumber, description: `عكس سند صرف ${p.number}` });
         db.prepare(`UPDATE pur_settlements SET reversed = 1, reversal_reason = ?, reversal_journal_id = ?, reversed_by = ?, reversed_at = ${stamp} WHERE payment_id = ? AND kind = 'payment' AND reversed = 0`)
           .run(d.reason, j.journalId, ctx.user.id, id);
         C.reverseApEntries('payment', id, { date, journalId: j.journalId, number: p.number });

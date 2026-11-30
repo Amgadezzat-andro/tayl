@@ -6,6 +6,8 @@
  * مع أقصى ذاكرة (RSS) أثناء القياس. لا يحمّل قيود السنة في الذاكرة: الأرصدة تُجمع في SQL بـ dec_sum.
  *   node tests/perf/year-end-bench.js [entries=100000]
  */
+// [م8] تاريخ «اليوم» ثابت لبيانات القياس المؤرخة في 2026 (لا يعتمد على ساعة الجهاز)
+process.env.TAYL_TEST = '1'; process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');

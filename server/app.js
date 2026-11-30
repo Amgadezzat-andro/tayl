@@ -44,6 +44,7 @@ const MODULES = [
   // المرحلة 6: نواة المخزون والمخازن والتقييم
   require('./modules/inventory'),
   require('./modules/purchasing'),       // [م7] المشتريات والموردون والحسابات الدائنة
+  require('./modules/cash-bank'),        // [م8] الخزينة والبنوك: السندات والتحويلات والشيكات والتسوية البنكية
 ];
 
 async function createApp({ config, logger, modules = MODULES }) {

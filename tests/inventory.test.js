@@ -428,6 +428,9 @@ test('inv 32–35: جرد مطابق وعجز وزيادة، إعادة العد
   ok(await counter.client.post(`/api/inventory/counts/${c.id}/submit`, {}));
   assert.equal(err(await counter.client.post(`/api/inventory/counts/${c.id}/entries`, { lineId: line(B), qty: '1', recount: true })), 'COUNT_NOT_OPEN');
   ok(await a.post(`/api/inventory/counts/${c.id}/approve`, {}));
+  // [م8 — الإصلاح 5] تاريخ مستند التسوية غير الافتراضي يتطلب إعدادًا صريحًا + صلاحية
+  assert.equal(err(await a.post(`/api/inventory/counts/${c.id}/post`, { date: '2026-03-12', idempotencyKey: key() })), 'COUNT_DATE_CHANGE_DISABLED');
+  ok(await a.put('/api/inventory/settings', { countPostDateEditable: true }));
   const done = ok(await a.post(`/api/inventory/counts/${c.id}/post`, { date: '2026-03-12', idempotencyKey: key() }));
   assert.equal(done.status, 'posted'); assert.equal(done.documents.length, 2);
   // الرصيد = العد − ما صُرف بعد القطع

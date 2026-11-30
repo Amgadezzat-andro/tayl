@@ -307,15 +307,16 @@ function createMasters(services, whAccess) {
       inventoryAccount: accBrief(s.inventory_account_id), issueAccount: accBrief(s.issue_account_id), adjustmentAccount: accBrief(s.adjustment_account_id), transitAccount: accBrief(s.transit_account_id),
       expiryAlertDays: s.expiry_alert_days, slowMovingDays: s.slow_moving_days, staleDraftDays: s.stale_draft_days, requireApproval: s.require_approval === 1,
       valuationMethods: [{ code: 'moving_average', supported: true }, { code: 'fifo', supported: false }],
+      countPostDateEditable: db.prepare('SELECT allow_post_date_change a FROM inv_count_policy WHERE id = 1').get().a === 1,   // [م8]
     };
   }
   function saveSettings(ctx, body) {
     const d = validator(body, { partial: true }).id('inventoryAccountId').id('issueAccountId').id('adjustmentAccountId').id('transitAccountId')
-      .int('expiryAlertDays', { min: 1, max: 3650 }).int('slowMovingDays', { min: 1, max: 3650 }).int('staleDraftDays', { min: 1, max: 365 }).bool('requireApproval').done();
+      .int('expiryAlertDays', { min: 1, max: 3650 }).int('slowMovingDays', { min: 1, max: 3650 }).int('staleDraftDays', { min: 1, max: 365 }).bool('requireApproval').bool('countPostDateEditable').done();
     const accs = [['inventoryAccountId', 'inventory_account_id', 'inventory'], ['issueAccountId', 'issue_account_id', 'issue'], ['adjustmentAccountId', 'adjustment_account_id', 'adjustment'], ['transitAccountId', 'transit_account_id', 'transit']];
     const other = [['expiryAlertDays', 'expiry_alert_days'], ['slowMovingDays', 'slow_moving_days'], ['staleDraftDays', 'stale_draft_days'], ['requireApproval', 'require_approval']];
     if (accs.some(([k]) => k in d) && !ctx.access.can('inventory.accounting_settings')) fail(403, 'ACCOUNTING_SETTINGS_FORBIDDEN', 'يتطلب صلاحية إعدادات الربط المحاسبي');
-    if (other.some(([k]) => k in d) && !ctx.access.can('inventory_costing.settings')) fail(403, 'FORBIDDEN', 'يتطلب صلاحية إعدادات التقييم');
+    if ((other.some(([k]) => k in d) || 'countPostDateEditable' in d) && !ctx.access.can('inventory_costing.settings')) fail(403, 'FORBIDDEN', 'يتطلب صلاحية إعدادات التقييم');
     return inTransaction(db, () => {
       const before = settingsRow();
       const sets = []; const params = []; const changes = {};
@@ -328,6 +329,12 @@ function createMasters(services, whAccess) {
         if (!(k in d) || d[k] == null) continue;
         const v = typeof d[k] === 'boolean' ? Number(d[k]) : d[k];
         sets.push(`${col} = ?`); params.push(v); changes[k] = { from: before[col], to: v };
+      }
+      if ('countPostDateEditable' in d) {
+        const was = db.prepare('SELECT allow_post_date_change a FROM inv_count_policy WHERE id = 1').get().a;
+        db.prepare("UPDATE inv_count_policy SET allow_post_date_change = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = 1").run(d.countPostDateEditable ? 1 : 0);
+        changes.countPostDateEditable = { from: was === 1, to: !!d.countPostDateEditable };
+        if (!sets.length) audit.fromCtx(ctx, { action: 'inventory.settings_changed', source: 'inventory', entityType: 'inv_settings', entityId: 1, details: { changes } });
       }
       if (sets.length) {
         db.prepare(`UPDATE inv_settings SET ${sets.join(', ')}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = 1`).run(...params);

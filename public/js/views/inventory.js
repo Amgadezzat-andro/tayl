@@ -662,7 +662,7 @@ TAYL.views = TAYL.views || {};
           { name: 'freeze', label: 'inv.freezeMoves', type: 'checkbox', hint: 'inv.freezeHint' },
           { name: 'notes', label: 'inv.notes', type: 'textarea', full: true },
         ], async onSubmit(v) {
-          const c = await api.post(`${B}/counts`, { ...v, warehouseId: Number.parseInt(v.warehouseId, 10), groupId: v.groupId ? v.groupId.id : null, notes: v.notes || null });
+          const c = await api.post(`${B}/counts`, { ...v, warehouseId: Number.parseInt(v.warehouseId, 10), groupId: v.groupId ?? null, notes: v.notes || null });
           close(); go('#/invCount?id=' + c.id);
         }, onCancel: () => close() });
         const close = modal({ title: t('inv.startCount'), body: el('div', null, el('p', { class: 'muted', text: t('inv.countIntro') }), f.node) });
@@ -685,7 +685,19 @@ TAYL.views = TAYL.views || {};
       const c = await api.get(`${B}/counts/${id}`);
       const counting = c.status === 'counting';
       const canCount = counting && app.can('inventory_counts.count');
-      const step = (fn, msg) => wrap(async (...a) => { await fn(...a); if (msg) toast(t(msg)); TAYL.views.invCount.render(root, app); });
+      // [م8] كل إجراء: لا يتكرر أثناء التنفيذ، والنجاح فقط يعرض رسالته ويعيد رسم الشاشة من الخادم (الحالة والعدادات والأزرار)،
+      // والفشل يعرض الخطأ دون تغيير الحالة المحلية. (كان يعيد الرسم في عنصر منفصل غير معروض فتبقى الشاشة قديمة.)
+      let busy = false;
+      const step = (fn, msg) => async (...a) => {
+        if (busy) return;
+        busy = true; root.closest && root.closest('#page') && root.closest('#page').setAttribute('aria-busy', 'true');
+        try {
+          const done = await fn(...a);
+          if (done === false) return;            // ألغى المستخدم التأكيد: لا رسالة ولا تغيير
+          if (msg) toast(t(msg));
+          await app.refresh();
+        } catch (e) { toast(errorText(e) + (e.details && e.details.lastMovementDate ? ` (${e.details.lastMovementDate})` : ''), 'bad'); } finally { busy = false; }
+      };
       const entry = (l) => {
         if (!canCount) return null;
         const inp = el('input', { dir: 'ltr', class: 'num', inputmode: 'decimal', 'aria-label': t('inv.col.countedQty'), size: 8 });
@@ -696,15 +708,31 @@ TAYL.views = TAYL.views || {};
       const addLine = canCount ? (() => {
         const cb = TAYL.combobox.create({ source: itemSource, label: t('inv.col.itemCode') });
         return el('div', { class: 'filters' }, el('span', { class: 'muted', text: t('inv.foundItem') }), el('div', { class: 'cb-inline wide' }, cb.node),
-          button('inv.addCountLine', step(() => cb.value && api.post(`${B}/counts/${c.id}/lines`, { itemId: cb.value.id })), 'btn small'));
+          button('inv.addCountLine', step(() => (cb.value ? api.post(`${B}/counts/${c.id}/lines`, { itemId: cb.value.id }) : false)), 'btn small'));
       })() : null;
-      const post = step(async () => {
-        if (!(await confirm(t('inv.confirmPostCount')))) return;
-        await api.post(`${B}/counts/${c.id}/post`, { idempotencyKey: ikey() });
-      }, 'inv.countPostedOk');
+      // [م8] الترحيل: يظهر تاريخ مستند التسوية قبل التأكيد مع الفرق عن تاريخ الجلسة؛ تغييره بإعداد وصلاحية فقط
+      const post = step(() => new Promise((resolve, reject) => {
+        api.get(`${B}/counts/${c.id}/post-preview`).then((pv) => {
+          const dateIn = el('input', { type: 'date', id: 'inv-count-post-date', value: pv.defaultDate, max: pv.today, min: pv.countDate, disabled: !pv.canChangeDate });
+          const settle = (v) => { close(); resolve(v); };
+          const close = modal({ title: t('inv.postCount'), body: el('div', null,
+            el('dl', { class: 'facts' },
+              el('div', null, el('dt', { text: t('inv.countSessionDate') }), el('dd', { dir: 'ltr', text: pv.countDate })),
+              el('div', null, el('dt', { text: t('inv.adjustmentDocDate') }), el('dd', null, dateIn))),
+            el('p', { class: 'muted', text: t(pv.reason === 'COUNT_DATE' ? 'inv.postDateIsCountDate' : 'inv.postDateLaterMoves', { date: pv.defaultDate }) }),
+            !pv.canChangeDate ? el('p', { class: 'hint', text: t(pv.dateChangeEnabled ? 'inv.postDateNoPermission' : 'inv.postDateLocked') }) : null,
+            !pv.periodOpen ? el('p', { class: 'notice warn', text: t('inv.postDatePeriodClosed') }) : null,
+            el('div', { class: 'form-actions' },
+              button('common.cancel', () => settle(false), 'btn'),
+              button('inv.postCount', () => {
+                const date = dateIn.value;
+                api.post(`${B}/counts/${c.id}/post`, { idempotencyKey: ikey(), ...(date && date !== pv.defaultDate ? { date } : {}) }).then(() => settle(true), (e) => { close(); reject(e); });
+              }, 'btn primary'))) });
+        }, reject);
+      }), 'inv.countPostedOk');
       const cancel = wrap(async () => {
         const f = form({ submitKey: 'inv.cancelCount', fields: [{ name: 'reason', label: 'inv.reason', type: 'textarea', required: true, full: true }],
-          async onSubmit(v) { await api.post(`${B}/counts/${c.id}/cancel`, v); close(); TAYL.views.invCount.render(root, app); }, onCancel: () => close() });
+          async onSubmit(v) { await api.post(`${B}/counts/${c.id}/cancel`, v); close(); await app.refresh(); }, onCancel: () => close() });
         const close = modal({ title: t('inv.cancelCount'), body: f.node });
       });
       fill(root,
@@ -714,6 +742,7 @@ TAYL.views = TAYL.views || {};
           el('div', null, el('dt', { text: t('inv.col.warehouse') }), el('dd', { dir: 'ltr', text: c.warehouseCode })),
           el('div', null, el('dt', { text: t('inv.col.date') }), el('dd', { dir: 'ltr', text: c.countDate })),
           el('div', null, el('dt', { text: t('inv.cutoff') }), el('dd', { dir: 'ltr', text: c.cutoffAt.slice(0, 19).replace('T', ' ') })),
+          c.postDate ? el('div', null, el('dt', { text: t('inv.adjustmentDocDate') }), el('dd', { dir: 'ltr', text: c.postDate })) : null,
           el('div', null, el('dt', { text: t('common.status') }), el('dd', null, badge('inv.cs.' + c.status, c.status === 'posted' ? 'ok' : 'warn'), c.blind ? badge('inv.blindCount', '') : null, c.freeze ? badge('inv.freezeMoves', '') : null))),
           c.systemHidden ? el('p', { class: 'notice', text: t('inv.blindNotice') }) : null,
           c.cancelReason ? el('p', { class: 'notice warn', text: c.cancelReason }) : null,
@@ -812,7 +841,7 @@ TAYL.views = TAYL.views || {};
           { name: 'reference', label: 'inv.col.reference', required: true, maxlength: 120 },
           { name: 'expiresOn', label: 'inv.col.expiresOn', type: 'date' },
         ], async onSubmit(v) {
-          await api.post(`${B}/reservations`, { itemId: v.itemId.id, warehouseId: Number.parseInt(v.warehouseId, 10), qty: v.qty, reference: v.reference, expiresOn: v.expiresOn || null, idempotencyKey: ikey() });
+          await api.post(`${B}/reservations`, { itemId: v.itemId, warehouseId: Number.parseInt(v.warehouseId, 10), qty: v.qty, reference: v.reference, expiresOn: v.expiresOn || null, idempotencyKey: ikey() });
           close(); toast(t('common.saved')); load();
         }, onCancel: () => close() });
         const close = modal({ title: t('inv.reserve'), body: el('div', null, el('p', { class: 'muted', text: t('inv.reserveIntro') }), f.node) });
@@ -838,10 +867,11 @@ TAYL.views = TAYL.views || {};
         { name: 'slowMovingDays', label: 'inv.slowMovingDays', type: 'number', min: 1, max: 3650, value: s.slowMovingDays, disabled: !canCost },
         { name: 'staleDraftDays', label: 'inv.staleDraftDays', type: 'number', min: 1, max: 365, value: s.staleDraftDays, disabled: !canCost },
         { name: 'requireApproval', label: 'inv.requireApproval', type: 'checkbox', value: s.requireApproval, disabled: !canCost },
+        { name: 'countPostDateEditable', label: 'inv.countPostDateEditable', type: 'checkbox', value: s.countPostDateEditable, disabled: !canCost, hint: 'inv.countPostDateEditableHint' },
       ], async onSubmit(v) {
         const b = {};
-        if (canAcc) for (const k of ['inventoryAccountId', 'issueAccountId', 'adjustmentAccountId', 'transitAccountId']) b[k] = v[k] ? v[k].id : null;
-        if (canCost) for (const k of ['expiryAlertDays', 'slowMovingDays', 'staleDraftDays', 'requireApproval']) b[k] = v[k];
+        if (canAcc) for (const k of ['inventoryAccountId', 'issueAccountId', 'adjustmentAccountId', 'transitAccountId']) b[k] = v[k] ?? null;
+        if (canCost) for (const k of ['expiryAlertDays', 'slowMovingDays', 'staleDraftDays', 'requireApproval', 'countPostDateEditable']) b[k] = v[k];
         await api.put(`${B}/settings`, b); toast(t('common.saved'));
       } });
       fill(root, pageHead('nav.invSettings'), el('p', { class: 'muted', text: t('inv.settingsIntro') }),

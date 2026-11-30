@@ -12,7 +12,7 @@ module.exports = [
   { id: 'currencies',     group: 'finance', ar: 'العملات وأسعار الصرف', en: 'Currencies & Exchange Rates' },
   { id: 'payment-terms',  group: 'finance', ar: 'شروط وطرق السداد', en: 'Payment Terms & Methods' },
   { id: 'parties',        group: 'finance', ar: 'العملاء والموردون', en: 'Customers & Suppliers' },
-  { id: 'settlements',    group: 'finance', ar: 'التحصيلات والسداد', en: 'Receipts & Payments' },
+  { id: 'cash-bank',      group: 'finance', ar: 'الخزينة والبنوك: القبض والصرف والتسوية البنكية', en: 'Treasury & banks: receipts, payments & reconciliation' },   // [م8]
   { id: 'notes',          group: 'finance', ar: 'أوراق القبض والدفع', en: 'Notes Receivable & Payable' },
   { id: 'sales',          group: 'trade', ar: 'المبيعات والمرتجعات', en: 'Sales & Returns' },
   { id: 'purchasing',     group: 'trade', ar: 'المشتريات والمرتجعات والموردون', en: 'Purchases, Returns & Payables' },   // [م7]

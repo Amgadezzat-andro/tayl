@@ -33,14 +33,17 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/4] Running self-tests...
-call npm test >"%TEMP%\tayl-test.log" 2>&1
+echo [2/4] Running self-tests (about 1-3 minutes; progress is shown below)...
+if not exist "data" mkdir "data"
+if not exist "data\logs" mkdir "data\logs"
+call node scripts\run-tests.js --log "data\logs\selftest.log"
 if errorlevel 1 (
-  echo [ERROR] Self-tests failed. See: %TEMP%\tayl-test.log
+  echo.
+  echo [ERROR] Self-tests failed. The failing tests are listed above.
+  echo Full log: "%CD%\data\logs\selftest.log"
   pause
   exit /b 1
 )
-echo Self-tests passed.
 
 echo.
 echo [3/4] Preparing data folder...

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
-const { startReady, makeUser } = require('./helpers');
+const { startReady, makeUser, rmDir } = require('./helpers');
 const { seedLedger } = require('./ledger-helpers');
 const Database = require('better-sqlite3');
 
@@ -35,7 +35,7 @@ test('concurrency: 4 عمليات منفصلة × 250 إصدارًا مع 10% ف
   const series = db.prepare("SELECT id FROM document_series WHERE code = 'JV'").get().id;
   const fy = db.prepare('SELECT id FROM fiscal_years').get().id;
   await s.app.close();                                     // العمال وحدهم على الملف
-  t.after(() => fs.rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmDir(s.dir));
   const W = 4; const N = 250;
   const { out, ms } = await runWorkers('numbering-worker.js', Array.from({ length: W }, (_, w) => [s.config.dbFile, w + 1, N, series, seed.hq.id, fy]));
 
@@ -78,7 +78,7 @@ test('concurrency: 3 نسخ برنامج منفصلة ترحّل قيودًا ب
   const users = [];
   for (let w = 1; w <= 3; w++) users.push(await makeUser(s, { username: 'poster' + w, permissions: ['journal.view', 'journal.create', 'journal.post'], allBranches: true }));
   await s.app.close();
-  t.after(() => fs.rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmDir(s.dir));
   const K = 40;
   const { out, ms } = await runWorkers('posting-worker.js', users.map((u, i) => [s.dir, i + 1, K, seed.hq.id, seed.acc.cash.id, seed.acc.sales.id, u.client.state.cookie, u.client.state.csrf]));
   t.diagnostic(JSON.stringify({ workers: 3, perWorker: K, posted: out.map((o) => o.numbers.length), busyRetries: out.map((o) => o.busyRetries), exhausted: out.map((o) => o.exhausted), maxWaitMs: Math.max(...out.map((o) => o.maxWaitMs)), totalMs: ms }));

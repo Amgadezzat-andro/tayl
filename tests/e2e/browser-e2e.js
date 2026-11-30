@@ -6,6 +6,8 @@
  *   CHROME_PATH=/usr/bin/google-chrome node tests/e2e/browser-e2e.js . ./e2e-shots
  * ويندوز: CHROME_PATH="C:\Program Files\Google\Chrome\Application\chrome.exe" (أو msedge.exe)
  */
+// [م8] تاريخ «اليوم» ثابت لبيانات القياس المؤرخة في 2026 (لا يعتمد على ساعة الجهاز)
+process.env.TAYL_TEST = '1'; process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');

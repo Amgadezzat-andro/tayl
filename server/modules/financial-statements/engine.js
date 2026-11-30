@@ -341,6 +341,9 @@ function createStatements(services) {
    * حسابات قائمة الدخل ⇒ صافي الربح (تشغيلي)، وحسابات الميزانية بنشاطها المحدد (تشغيلي/استثماري/تمويلي).
    * الحركات: قيود يومية فقط عدا القيود الافتتاحية (الافتتاحي رصيد أول مدة لا تدفق)، فلا إقفال ولا ترحيل أرصدة.
    * يُتحقق أن النقدية أول المدة + صافي التدفق = النقدية آخر المدة بالضبط.
+   * [م8] العمليات غير النقدية: المستند (source_type, source_id) الذي لا يمس أي حساب نقدية لا يدخل أقسام الأنشطة —
+   * سطوره في الميزانية تُعرض «إفصاحًا عن العمليات غير النقدية» (مثل افتتاح مخزون مقابل رأس المال)، وسطوره في قائمة الدخل
+   * (مثل الإهلاك) تُعاد كتسوية تشغيلية «بنود غير نقدية» فيبقى صافي الربح مطابقًا لقائمة الدخل. الإثبات النقدي لا يتغير.
    */
   function cashFlow(ctx, q) {
     const r = rangeOf(q);
@@ -350,26 +353,32 @@ function createStatements(services) {
     const cash = [...cls.values()].filter((a) => a.cfActivity === 'cash').map((a) => a.id);
     const issues = [];
     if (!cash.length) issues.push({ code: 'NO_CASH_ACCOUNTS' });
+    const MOVE = "g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury') AND g.entry_kind <> 'opening'";
+    const touchesCash = cash.length ? `EXISTS (SELECT 1 FROM gl_entries c WHERE c.source_type = g.source_type AND c.source_id = g.source_id AND c.account_id IN (${cash.join(',')}))` : '0 = 1';
     const period = (from, to) => {
-      const mv = sums(sc, "g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing') AND g.entry_kind <> 'opening'", [from, to]).get('total') || new Map();
+      const mv = sums(sc, `${MOVE} AND ${touchesCash}`, [from, to]).get('total') || new Map();
+      const nc = sums(sc, `${MOVE} AND NOT ${touchesCash}`, [from, to]).get('total') || new Map();
       const cashBal = (cond, params) => D.sum([...(sums(sc, cond, params).get('total') || new Map())].filter(([id]) => cash.includes(id)).map(([, v]) => v).concat(['0']));
-      const opening = cashBal(`${NOT_CF} AND (g.posting_date < ? OR (g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing') AND g.entry_kind = 'opening'))`, [from, from, to]);
+      const opening = cashBal(`${NOT_CF} AND (g.posting_date < ? OR (g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury') AND g.entry_kind = 'opening'))`, [from, from, to]);
       const closing = cashBal(`${NOT_CF} AND g.posting_date <= ?`, [to]);
-      return { mv, opening, closing };
+      return { mv, nc, opening, closing };
     };
     const periods = [period(r.from, r.to)];
     if (cmp) periods.push(period(cmp.from, cmp.to));
-    const ids = new Set(); for (const p of periods) for (const [id, v] of p.mv) if (!D.isZero(v) && !cash.includes(id)) ids.add(id);
+    const ids = new Set(); for (const p of periods) for (const [id, v] of [...p.mv, ...p.nc]) if (!D.isZero(v) && !cash.includes(id)) ids.add(id);
     const accs = [...ids].map((id) => cls.get(id)).filter(Boolean).sort((a, b) => (a.code < b.code ? -1 : 1));
     const flow = (p, id) => D.neg(p.mv.get(id) || Z());           // دائن − مدين للحساب غير النقدي = أثره على النقدية
+    const ncFlow = (p, id) => D.neg(p.nc.get(id) || Z());
     const plAccs = accs.filter((a) => a.statement === 'income_statement');
-    const netIncome = periods.map((p) => D.sum(plAccs.map((a) => flow(p, a.id)).concat(['0'])));
-    const act = (k) => accs.filter((a) => a.statement === 'balance_sheet' && (k === 'unclassified' ? !a.cfActivity : a.cfActivity === k));
+    // صافي الربح كما في قائمة الدخل (كل المستندات)، والبنود غير النقدية فيه تُعاد في التشغيل
+    const netIncome = periods.map((p) => D.sum(plAccs.map((a) => D.add(flow(p, a.id), ncFlow(p, a.id))).concat(['0'])));
+    const nonCashPl = periods.map((p) => D.neg(D.sum(plAccs.map((a) => ncFlow(p, a.id)).concat(['0']))));
+    const act = (k) => accs.filter((a) => a.statement === 'balance_sheet' && periods.some((p) => !D.isZero(flow(p, a.id))) && (k === 'unclassified' ? !a.cfActivity : a.cfActivity === k));
     const sectionOf = (k) => {
       const list = act(k);
       const rows = list.map((a) => ({ accountId: a.id, code: a.code, nameAr: a.nameAr, nameEn: a.nameEn, classification: a.source, ...rowValues(periods.map((p) => flow(p, a.id)), !!cmp) }));
-      const totals = periods.map((p, i) => D.sum(list.map((a) => flow(p, a.id)).concat(k === 'operating' ? [netIncome[i]] : []).concat(['0'])));
-      return { key: k, rows, ...rowValues(totals, !!cmp), totalsRaw: totals };
+      const totals = periods.map((p, i) => D.sum(list.map((a) => flow(p, a.id)).concat(k === 'operating' ? [netIncome[i], nonCashPl[i]] : []).concat(['0'])));
+      return { key: k, rows, ...rowValues(totals, !!cmp), totalsRaw: totals, ...(k === 'operating' ? { nonCashAdjustment: rowValues(nonCashPl, !!cmp) } : {}) };
     };
     const S = ['operating', 'investing', 'financing', 'unclassified'].map(sectionOf);
     const unclassified = S[3].rows;
@@ -385,6 +394,9 @@ function createStatements(services) {
       ...columnsMeta(periods.map((_, i) => (i ? { key: 'comparative', from: cmp.from, to: cmp.to, label: cmp.label } : { key: 'current', from: r.from, to: r.to })), cmp ? cmp.mode : null),
       comparativePeriod: cmp,
       netIncome: rowValues(netIncome, !!cmp),
+      // [م8] إفصاح العمليات غير النقدية (خارج الأقسام): أثر كل حساب ميزانية من مستندات لا تمس النقدية
+      nonCash: accs.filter((a) => a.statement === 'balance_sheet' && periods.some((p) => !D.isZero(ncFlow(p, a.id))))
+        .map((a) => ({ accountId: a.id, code: a.code, nameAr: a.nameAr, nameEn: a.nameEn, ...rowValues(periods.map((p) => ncFlow(p, a.id)), !!cmp) })),
       sections: S.filter((s) => s.key !== 'unclassified' || s.rows.length).map(({ totalsRaw, ...s }) => s),
       netChange: rowValues(net, !!cmp), openingCash: rowValues(periods.map((p) => p.opening), !!cmp), closingCash: rowValues(periods.map((p) => p.closing), !!cmp),
       cashAccounts: cash.map((id) => { const a = cls.get(id); return { accountId: id, code: a.code, nameAr: a.nameAr, nameEn: a.nameEn }; }),

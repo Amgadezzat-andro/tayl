@@ -29,7 +29,12 @@ function loadConfig(overrides = {}) {
   if (process.env.TAYL_HOST) env.host = process.env.TAYL_HOST;
   if (process.env.TAYL_PORT) env.port = Number(process.env.TAYL_PORT);
 
+  // [م8] ساعة ثابتة للاختبارات فقط: من الكود (overrides) أو من بيئة مشغّل الاختبارات (TAYL_TEST=1 + TAYL_TEST_TODAY).
+  // لا تُقبل من data/config.json أبدًا، فالتشغيل العادي يستخدم تاريخ الجهاز دائمًا.
+  delete fileCfg.fixedToday;
+  if (!overrides.fixedToday && process.env.TAYL_TEST === '1' && process.env.TAYL_TEST_TODAY) env.fixedToday = process.env.TAYL_TEST_TODAY;
   const cfg = { ...DEFAULTS, ...fileCfg, ...env, ...overrides, dataDir };
+  if (cfg.fixedToday != null && !(/^\d{4}-\d{2}-\d{2}$/.test(cfg.fixedToday) && !Number.isNaN(Date.parse(cfg.fixedToday + 'T00:00:00Z')))) throw new Error('fixedToday غير صالح');
   if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535) throw new Error('رقم المنفذ غير صالح');
   cfg.dbFile = cfg.dbFile || path.join(dataDir, 'tayl.db');
   cfg.backupDir = cfg.backupDir || path.join(dataDir, 'backups');

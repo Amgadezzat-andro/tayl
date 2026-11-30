@@ -247,6 +247,12 @@ function createMasterService(services, def) {
 
   /** للقوائم القابلة للبحث: حقول قليلة، ترقيم، و usable=1 للمتاح للعمليات الجديدة فقط. */
   function lookup(ctx, q = {}) {
+    // [م8] حلّ معرّف محفوظ إلى عرضه (حتى لو صار موقوفًا) — لإظهار القيمة المختارة عند إعادة فتح النماذج، ضمن النطاق نفسه
+    if (/^\d{1,15}$/.test(String(q.id ?? ''))) {
+      const r = byId(Number(q.id));
+      if (!r || !visible(ctx, r)) return { items: [], hasMore: false };
+      return { items: [{ id: r.id, code: r.code, nameAr: r.name_ar, nameEn: r.name_en, isActive: r.is_active === 1, ...(tree ? { level: r.level, isGroup: r.is_group === 1 } : {}), ...(def.lookupExtra ? def.lookupExtra(r) : {}) }], hasMore: false };
+    }
     const w = where(ctx, { ...q, active: q.usable === '1' ? '1' : q.active });
     let extra = '';
     if (q.usable === '1') extra = (tree ? ' AND is_group = 0' : '') + (def.usableCol ? ` AND ${def.usableCol} = 1` : '');

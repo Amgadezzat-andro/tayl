@@ -48,6 +48,9 @@ async function seedPur(s, { approvals = false } = {}) {
     cash: await tr({ code: 'CASH-HQ', nameAr: 'خزينة الرئيسي', nameEn: 'HQ cash', kind: 'cash', branchId: seed.hq.id, currencyId: seed.egp.id, accountId: seed.acc.cash.id }),
     usd: await tr({ code: 'BANK-USD', nameAr: 'بنك دولار', nameEn: 'USD bank', kind: 'bank', bankName: 'Test bank', branchId: seed.hq.id, currencyId: seed.usd.id, accountId: seed.acc.bankUsd.id }),
   };
+  // [م8] دفعات الموردين تمر بفحص المتاح في محرك الخزينة؛ اختبارات المرحلة 7 تدفع من خزائن بلا أرصدة افتتاحية،
+  // فيُسمح لها بالسحب على المكشوف دون حد (ملف الحساب) — لتبقى أرصدة الأستاذ المتوقعة كما هي.
+  if (s.app.services.cashBank) for (const t of Object.values(TR)) ok(await a.put(`/api/cash-bank/profiles/${t.id}`, { allowOverdraft: true }));
   return { ...seed, A, T, net30, grp, S, TR };
 }
 

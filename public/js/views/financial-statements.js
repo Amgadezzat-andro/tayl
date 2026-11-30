@@ -40,10 +40,12 @@ TAYL.views = TAYL.views || {};
       for (const s of r.sections) {
         push(t('fs.activity.' + s.key), null, { kind: 'head' });
         if (s.key === 'operating') push(t('fs.netIncome'), r.netIncome, { indent: 1 });
+        if (s.key === 'operating' && s.nonCashAdjustment && s.nonCashAdjustment.values.some((v) => v.value !== '0')) push(t('fs.nonCashAdjustment'), s.nonCashAdjustment, { indent: 1 });   // [م8]
         s.rows.forEach((a) => acc(a, 1));
         push(t('fs.totalOf', { item: t('fs.activity.' + s.key) }), s, { kind: 'subtotal' });
       }
       push(t('fs.netChange'), r.netChange, { kind: 'grand' }); push(t('fs.openingCash'), r.openingCash); push(t('fs.closingCash'), r.closingCash, { kind: 'total' });
+      if (r.nonCash && r.nonCash.length) { push(t('fs.nonCashHead'), null, { kind: 'head' }); r.nonCash.forEach((a) => acc(a, 1)); }   // [م8] إفصاح غير نقدي
     }
     return out;
   }

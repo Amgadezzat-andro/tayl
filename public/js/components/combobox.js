@@ -14,16 +14,33 @@ TAYL.combobox = (() => {
 
   /** مصدر بيانات من مسار lookup قياسي: (q, offset) => { items, hasMore } */
   function lookupSource(base, extra = '') {
-    return async (q, offset) => {
+    const src = async (q, offset) => {
       const r = await TAYL.api.get(`${base}/lookup?limit=20&offset=${offset}&q=${encodeURIComponent(q)}${extra ? '&' + extra : ''}`);
       return { items: r.items.map((x) => ({ ...x, label: `${x.code} — ${TAYL.ui.name(x)}` })), hasMore: r.hasMore };
     };
+    // [م8] حلّ معرّف محفوظ إلى عرضه الحقيقي (كود — اسم) عند إعادة فتح نموذج
+    src.resolve = async (id) => {
+      const r = await TAYL.api.get(`${base}/lookup?id=${encodeURIComponent(id)}`);
+      const x = r.items[0];
+      return x ? { ...x, label: `${x.code} — ${TAYL.ui.name(x)}` } : null;
+    };
+    return src;
+  }
+  /**
+   * [م8] عقد القيمة الموحد: create({ value }) يقبل معرّفًا (رقمًا أو نصًا، يُحفظ نوعه كما هو) أو { id, label } أو null؛
+   * القيمة الداخلية دائمًا { id, label }، والنماذج (ui.form) تعيد المعرّف نفسه فقط (cb.value.id) — لا كائنات.
+   * إن غاب العنوان أو كان مؤقتًا (#id) يُجلب العرض الحقيقي من الخادم.
+   */
+  function normalize(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'object') return v.id == null ? null : { ...v, label: v.label || '#' + v.id };
+    return { id: v, label: '#' + v };
   }
 
   function create({ source, value = null, placeholderKey = 'combo.placeholder', onChange, id, required, disabled, label }) {
     const { el } = TAYL.ui;
     const uid = 'cb' + (++seq);
-    let current = value;            // { id, label }
+    let current = normalize(value);  // { id, label }
     let items = []; let active = -1; let hasMore = false; let query = ''; let timer = null; let reqNo = 0; let open = false;
 
     const input = el('input', {
@@ -36,6 +53,12 @@ TAYL.combobox = (() => {
     const node = el('div', { class: 'cb' }, input, clear, list, status);
     const showValue = () => { input.value = current ? current.label : ''; clear.hidden = !current || disabled || required; };
     showValue();
+    async function resolveLabel() {
+      if (!current || !source.resolve || !/^#/.test(String(current.label))) return;
+      const want = current.id;
+      try { const r = await source.resolve(want); if (r && current && current.id === want && !open) { current = { ...current, ...r, id: want }; showValue(); } } catch { /* يبقى #id */ }
+    }
+    resolveLabel();
 
     function render(loading) {
       list.replaceChildren();
@@ -129,7 +152,7 @@ TAYL.combobox = (() => {
     return {
       node, input,
       get value() { return current; },
-      set(v) { current = v; showValue(); },
+      set(v) { current = normalize(v); showValue(); resolveLabel(); },
       focus: () => input.focus(),
       setDisabled(v) { disabled = v; input.disabled = v; showValue(); },
     };

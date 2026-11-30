@@ -7,6 +7,8 @@
  * لوحة المؤشرات، فحص سلامة الأستاذ (يشمل المخزون والمشتريات)، وأقصى ذاكرة.
  *   node tests/perf/pur-bench.js [cycles=3000]
  */
+// [م8] تاريخ «اليوم» ثابت لبيانات القياس المؤرخة في 2026 (لا يعتمد على ساعة الجهاز)
+process.env.TAYL_TEST = '1'; process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -48,6 +50,8 @@ const sample = () => { peakRss = Math.max(peakRss, process.memoryUsage().rss); }
   const wh = ['A', 'B', 'C'].map((c) => M.warehouses.create(ctx, { code: 'HQ-' + c, nameAr: c, nameEn: c, branchId: br, whType: 'general' }));
   const sups = []; for (let i = 1; i <= 300; i++) sups.push(P.suppliers.suppliers.create(ctx, { code: 'S' + String(i).padStart(4, '0'), nameAr: 'مورد ' + i, nameEn: 'Supplier ' + i, supplierType: 'local', currencyId: egp, creditDays: 30, phone: '02' + String(1000000 + i), taxNumber: 'TX-' + i }));
   const cash = S.treasuries.create(ctx, { code: 'CASH', nameAr: 'خزينة', nameEn: 'Cash', kind: 'cash', branchId: br, currencyId: egp, accountId: A.cash });
+  // [م8] الدفعات تمر بفحص المتاح؛ خزينة القياس بلا رصيد افتتاحي ⇒ سحب على المكشوف دون حد (ملف الحساب)
+  if (S.cashBank) db.prepare('INSERT INTO trs_profiles (treasury_id, allow_overdraft) VALUES (?, 1)').run(cash.id);
   const day = (k) => { const d = new Date(Date.UTC(2026, 0, 2) + Math.floor((k / N) * 320) * 86400000); return d.toISOString().slice(0, 10); };
   const t0 = Date.now();
   let k = 0;

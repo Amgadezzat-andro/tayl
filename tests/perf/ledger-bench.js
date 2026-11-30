@@ -5,6 +5,8 @@
  * (كل قيد بتحققه وترقيمه وtriggers القاعدة)، ثم يقيس ميزان المراجعة وكشف الحساب ودفتر اليومية.
  *   node tests/perf/ledger-bench.js [entries=100000]
  */
+// [م8] تاريخ «اليوم» ثابت لبيانات القياس المؤرخة في 2026 (لا يعتمد على ساعة الجهاز)
+process.env.TAYL_TEST = '1'; process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');

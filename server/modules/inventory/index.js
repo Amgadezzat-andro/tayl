@@ -42,7 +42,7 @@ module.exports = {
       { resource: 'inventory_documents', group: G, actions: ['view', 'create', 'approve', 'post', 'print'], special: ['edit_draft', 'reverse'] },
       { resource: 'inventory_transfers', group: G, actions: ['view', 'create'], special: ['dispatch', 'receive'] },
       { resource: 'inventory_adjustments', group: G, actions: ['view', 'post'] },
-      { resource: 'inventory_counts', group: G, actions: ['view', 'create', 'approve', 'post'], special: ['count', 'review'] },
+      { resource: 'inventory_counts', group: G, actions: ['view', 'create', 'approve', 'post'], special: ['count', 'review', 'change_post_date'] },
       { resource: 'inventory_costing', group: G, actions: ['view'], special: ['settings'] },
       { resource: 'inventory_valuation', group: G, actions: ['view'] },
       { resource: 'inventory_batches', group: G, actions: ['view'], special: ['manage'] },
@@ -301,6 +301,7 @@ module.exports = {
     router.post(`${B}/counts/:id/entries`, P('inventory_counts.count'), async (ctx) => C.enter(ctx, idParam(ctx.params.id), await ctx.body()));
     router.post(`${B}/counts/:id/submit`, P('inventory_counts.count'), (ctx) => C.submit(ctx, idParam(ctx.params.id)));
     router.post(`${B}/counts/:id/reopen`, P('inventory_counts.review'), (ctx) => C.reopen(ctx, idParam(ctx.params.id)));
+    router.get(`${B}/counts/:id/post-preview`, P('inventory_counts.post'), (ctx) => C.postPreview(ctx, idParam(ctx.params.id)));   // [م8]
     router.post(`${B}/counts/:id/approve`, P('inventory_counts.approve'), async (ctx) => C.approve(ctx, idParam(ctx.params.id), (await ctx.body()) || {}));
     router.post(`${B}/counts/:id/post`, P('inventory_counts.post'), async (ctx) => C.post(ctx, idParam(ctx.params.id), (await ctx.body()) || {}));
     router.post(`${B}/counts/:id/cancel`, P('inventory_counts.create'), async (ctx) => C.cancel(ctx, idParam(ctx.params.id), (await ctx.body()) || {}));

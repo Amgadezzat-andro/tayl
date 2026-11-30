@@ -33,7 +33,7 @@ module.exports = {
       { resource: 'journal', group: 'accounting', actions: ['view', 'create', 'update', 'delete', 'post', 'print'], special: ['reverse', 'opening', 'override_rate'] },
       { resource: 'ledger', group: 'accounting', actions: ['view', 'print', 'export'] },
     ]);
-    const ledger = createLedger(services);
+    const ledger = createLedger(services, services.config && services.config.fixedToday ? { today: () => services.config.fixedToday } : {});   // [م8] ساعة الاختبارات
     services.ledger = ledger;
 
     // سجل الارتباطات: ما يستخدمه قيد (ولو مسودة) لا يُحذف ولا يتغير كوده

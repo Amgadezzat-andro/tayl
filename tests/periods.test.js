@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const Database = require('better-sqlite3');
-const { startReady } = require('./helpers');
+const { startReady, rmDir } = require('./helpers');
 const { ok, seedLedger, draft, postEntry, postNew } = require('./ledger-helpers');
 
 const L = (seed, a = '10') => [{ accountId: seed.acc.cash.id, debit: a }, { accountId: seed.acc.sales.id, credit: a }];
@@ -132,7 +132,7 @@ test('P2 تزامن: نسختا برنامج تقفلان 48 فترة متتال
   const ids = db.prepare('SELECT id FROM fiscal_periods ORDER BY start_date').all().map((r) => r.id);
   assert.equal(ids.length, 48);
   await s.app.close();
-  t.after(() => fs.rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmDir(s.dir));
   const { cookie, csrf } = s.admin.state;
   const out = await runHttpWorkers([
     [s.dir, 'lock', JSON.stringify(ids.filter((_, i) => i % 2 === 0)), cookie, csrf],
@@ -159,7 +159,7 @@ test('العكس تزامن: نسختا برنامج تعكسان القيد ن�
     results.push(e.id);
   }
   await s.app.close();
-  t.after(() => fs.rmSync(s.dir, { recursive: true, force: true }));
+  t.after(() => rmDir(s.dir));
   const { cookie, csrf } = s.admin.state;
   for (const id of results) {
     const out = await runHttpWorkers([[s.dir, 'reverse', id, cookie, csrf], [s.dir, 'reverse', id, cookie, csrf]]);

@@ -32,7 +32,7 @@ module.exports = {
   register(router, services) {
     const { db } = services;
     services.permissions.register('treasury', [
-      { resource: 'treasury', group: 'accounting', actions: masterActions(), special: ['view_sensitive'] },
+      { resource: 'treasury', group: 'accounting', actions: masterActions(), special: ['view_sensitive', 'override_overdraft', 'override_duplicate', 'override_period_date', 'override_rate'] },
     ]);
     const cur = (id) => db.prepare('SELECT * FROM currencies WHERE id = ?').get(id);
     const acc = (id) => db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
@@ -75,6 +75,11 @@ module.exports = {
         if (before && 'kind' in d && d.kind !== before.kind && services.usage.usedBy('treasury', before.id).length) {
           throw new HttpError(409, 'IN_USE', 'لا يمكن تغيير نوع خزينة مستخدمة');
         }
+        // [م8] لا تغيير لحساب الأستاذ أو الفرع بعد وجود حركات (القاعدة تمنع ذلك أيضًا)
+        if (before && (('accountId' in d && d.accountId !== before.account_id) || ('branchId' in d && d.branchId !== before.branch_id))
+          && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trs_moves'").get() && db.prepare('SELECT 1 FROM trs_moves WHERE treasury_id = ? LIMIT 1').get(before.id)) {
+          throw new HttpError(409, 'TREASURY_HAS_MOVES', 'لا يمكن تغيير حساب الأستاذ أو فرع خزينة/بنك له حركات');
+        }
         if ('currencyId' in d && (!before || d.currencyId !== before.currency_id)) {
           const c = cur(d.currencyId);
           if (!c) throw new HttpError(400, 'VALIDATION', 'بيانات غير صالحة', { fields: { currencyId: 'NOT_FOUND' } });
@@ -87,6 +92,9 @@ module.exports = {
         if ('accountId' in d && d.accountId != null && (!before || d.accountId !== before.account_id)) {
           // لا يُربط إلا حساب تفصيلي نشط (التجميعي لا يقبل حركات) من الأصول
           services.accounts.assertPostable(d.accountId);
+          // [م8] حساب الأستاذ لخزينة/بنك واحد فقط (منع تكرار الربط: الدفتر يطابق الحساب بالفرع والعملة)
+          const other = db.prepare('SELECT code FROM treasuries WHERE account_id = ? AND id IS NOT ?').get(d.accountId, before ? before.id : null);
+          if (other) throw new HttpError(409, 'ACCOUNT_ALREADY_LINKED', 'حساب الأستاذ مرتبط بخزينة/بنك آخر', { treasury: other.code });
           if (acc(d.accountId).class_code !== 'asset') throw new HttpError(409, 'ACCOUNT_NOT_ASSET', 'حساب الخزينة يجب أن يكون من الأصول');
         }
       },

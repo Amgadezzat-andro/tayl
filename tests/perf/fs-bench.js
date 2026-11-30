@@ -5,6 +5,8 @@
  * ويُقفل 2024 ويرحّل أرصدتها، ثم يقيس كل قائمة (مع المطابقة الكاملة لميزان المراجعة المضمّنة في كل طلب) وأقصى ذاكرة.
  *   node tests/perf/fs-bench.js [entries=100000]
  */
+// [م8] تاريخ «اليوم» ثابت لبيانات القياس المؤرخة في 2026 (لا يعتمد على ساعة الجهاز)
+process.env.TAYL_TEST = '1'; process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
