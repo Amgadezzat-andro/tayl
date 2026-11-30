@@ -12,7 +12,7 @@ process.env.TAYL_TEST = '1';
 process.env.TAYL_TEST_TODAY = process.env.TAYL_TEST_TODAY || '2026-11-30';
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tayl-test-'));
-const silent = createLogger({});
+const silent = createLogger(process.env.TAYL_TEST_ECHO === '1' ? { echo: true, level: 'error' } : {});   // TAYL_TEST_ECHO=1: أخطاء الخادم على stderr (تشخيص)
 
 async function startApp(extra = {}) {
   const dir = tmpDir();

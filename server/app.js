@@ -45,6 +45,7 @@ const MODULES = [
   require('./modules/inventory'),
   require('./modules/purchasing'),       // [م7] المشتريات والموردون والحسابات الدائنة
   require('./modules/cash-bank'),        // [م8] الخزينة والبنوك: السندات والتحويلات والشيكات والتسوية البنكية
+  require('./modules/fixed-assets'),     // [م9] الأصول الثابتة: الدليل والرسملة والإهلاك والتحسينات والانخفاض والنقل والاستبعاد والجرد
 ];
 
 async function createApp({ config, logger, modules = MODULES }) {

@@ -353,13 +353,13 @@ function createStatements(services) {
     const cash = [...cls.values()].filter((a) => a.cfActivity === 'cash').map((a) => a.id);
     const issues = [];
     if (!cash.length) issues.push({ code: 'NO_CASH_ACCOUNTS' });
-    const MOVE = "g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury') AND g.entry_kind <> 'opening'";
+    const MOVE = "g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury', 'fixed_assets') AND g.entry_kind <> 'opening'";
     const touchesCash = cash.length ? `EXISTS (SELECT 1 FROM gl_entries c WHERE c.source_type = g.source_type AND c.source_id = g.source_id AND c.account_id IN (${cash.join(',')}))` : '0 = 1';
     const period = (from, to) => {
       const mv = sums(sc, `${MOVE} AND ${touchesCash}`, [from, to]).get('total') || new Map();
       const nc = sums(sc, `${MOVE} AND NOT ${touchesCash}`, [from, to]).get('total') || new Map();
       const cashBal = (cond, params) => D.sum([...(sums(sc, cond, params).get('total') || new Map())].filter(([id]) => cash.includes(id)).map(([, v]) => v).concat(['0']));
-      const opening = cashBal(`${NOT_CF} AND (g.posting_date < ? OR (g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury') AND g.entry_kind = 'opening'))`, [from, from, to]);
+      const opening = cashBal(`${NOT_CF} AND (g.posting_date < ? OR (g.posting_date BETWEEN ? AND ? AND g.source_type IN ('journal', 'inventory', 'purchasing', 'treasury', 'fixed_assets') AND g.entry_kind = 'opening'))`, [from, from, to]);
       const closing = cashBal(`${NOT_CF} AND g.posting_date <= ?`, [to]);
       return { mv, nc, opening, closing };
     };
