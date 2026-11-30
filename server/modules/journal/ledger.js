@@ -23,6 +23,8 @@ const { inTransaction } = require('../../core/db');
  * [م6] origin = 'subledger': قيود الوحدات الفرعية (المخزون). سطورها بالعملة الأساسية بمبالغ محسوبة (لا تحويل)، والحساب
  * تفصيلي نشط ضمن النطاق (حسابات المراقبة مثل المخزون مسموحة: لا يُشترط allow_manual_entry)، وسياسة مركز التكلفة سارية،
  * والفترة مفتوحة، وكل الحراس (السنة المُقفلة للفرع) سارية. قيد عادي دائمًا (لا افتتاحي ولا إقفال).
+ * [م7] allowForeign: الوحدة الفرعية (المشتريات) ترسل سطورًا بعملة أجنبية بسعر صرف محفوظ في مستندها ومبلغ أساسي محسوب
+ * (لا تحويل جديد هنا)؛ الاتزان بالعملة الأساسية إلزامي، والقيد بعملة واحدة يتزن بها أيضًا. المخزون يبقى بالعملة الأساسية فقط.
  */
 const pad2 = (n) => String(n).padStart(2, '0');
 /** تاريخ اليوم المحلي للجهاز (للتحقق من التاريخ المستقبلي فقط). */
@@ -81,7 +83,8 @@ function createLedger(services, { today = localToday } = {}) {
         const cc = atLine(l.lineNo, () => services.costCenters.assertUsable(l.costCenterId, ctx));
         if (cc.branch_id != null && cc.branch_id !== doc.branchId) fail(409, 'COST_CENTER_BRANCH', 'مركز التكلفة يتبع فرعًا آخر', { ...where, costCenter: cc.code });
       }
-      if (l.currencyId !== base.id || l.rateSource !== 'base') fail(409, 'RATE_SOURCE_INVALID', 'قيد الوحدة الفرعية بالعملة الأساسية فقط', where);
+      if (!doc.allowForeign && (l.currencyId !== base.id || l.rateSource !== 'base')) fail(409, 'RATE_SOURCE_INVALID', 'قيد الوحدة الفرعية بالعملة الأساسية فقط', where);
+      if (doc.allowForeign && !['base', 'table', 'manual'].includes(l.rateSource)) fail(409, 'RATE_SOURCE_INVALID', 'مصدر سعر غير صالح', where);
       return checkReversalLine(doc, l, base, where);
     }
     // الحساب: تفصيلي نشط (خدمة دليل الحسابات نفسها)، ويقبل القيد اليدوي/الافتتاحي

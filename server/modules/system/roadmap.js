@@ -15,7 +15,7 @@ module.exports = [
   { id: 'settlements',    group: 'finance', ar: 'التحصيلات والسداد', en: 'Receipts & Payments' },
   { id: 'notes',          group: 'finance', ar: 'أوراق القبض والدفع', en: 'Notes Receivable & Payable' },
   { id: 'sales',          group: 'trade', ar: 'المبيعات والمرتجعات', en: 'Sales & Returns' },
-  { id: 'purchases',      group: 'trade', ar: 'المشتريات والمرتجعات', en: 'Purchases & Returns' },
+  { id: 'purchasing',     group: 'trade', ar: 'المشتريات والمرتجعات والموردون', en: 'Purchases, Returns & Payables' },   // [م7]
   { id: 'units',          group: 'inventory', ar: 'وحدات القياس', en: 'Units of Measure' },
   { id: 'inventory',      group: 'inventory', ar: 'المخازن والأصناف', en: 'Warehouses & Items' },
   { id: 'costing',        group: 'inventory', ar: 'محرك تقييم التكلفة (FIFO / متوسط مرجح)', en: 'Costing Engine (FIFO / Weighted Avg)' },

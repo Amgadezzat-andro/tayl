@@ -43,6 +43,7 @@ const MODULES = [
   require('./modules/financial-statements'),
   // المرحلة 6: نواة المخزون والمخازن والتقييم
   require('./modules/inventory'),
+  require('./modules/purchasing'),       // [م7] المشتريات والموردون والحسابات الدائنة
 ];
 
 async function createApp({ config, logger, modules = MODULES }) {

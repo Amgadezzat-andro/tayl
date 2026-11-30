@@ -215,7 +215,7 @@ TAYL.ui = (() => {
   function table({ columns, rows, emptyKey = 'common.empty' }) {
     if (!rows.length) return el('p', { class: 'muted empty', text: t(emptyKey) });
     return el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
-      el('thead', null, el('tr', null, columns.map((c) => el('th', { class: c.cls, text: t(c.label) })))),
+      el('thead', null, el('tr', null, columns.map((c) => el('th', { class: c.cls, text: c.labelText !== undefined ? c.labelText : t(c.label) })))),
       el('tbody', null, rows.map((r) => el('tr', { class: r.isActive === false ? 'inactive' : null }, columns.map((c) => el('td', { class: c.cls }, c.render(r))))))));
   }
 

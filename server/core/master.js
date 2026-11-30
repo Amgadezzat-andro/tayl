@@ -32,12 +32,14 @@ function createMasterService(services, def) {
 
   // ── النطاق ──
   function scopeFilter(ctx) {
+    if (def.customScope) return def.customScope.filter(ctx);   // [م7] نطاق مخصص (مثل: مورد متاح لعدة فروع)
     if (!scope || ctx.access.allBranches) return { sql: '1 = 1', params: [] };
     const ids = ctx.access.branchIds();
     const inList = ids.length ? `${scope.col} IN (${ids.map(() => '?').join(',')})` : '0 = 1';
     return { sql: scope.nullable ? `(${inList} OR ${scope.col} IS NULL)` : inList, params: ids };
   }
   function visible(ctx, row) {
+    if (def.customScope) return def.customScope.visible(ctx, row);
     if (!scope || ctx.access.allBranches) return true;
     const b = row[scope.col];
     return b == null ? !!scope.nullable : ctx.access.branchAllowed(b);

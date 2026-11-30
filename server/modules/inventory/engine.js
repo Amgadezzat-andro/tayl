@@ -230,6 +230,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       const doc = getVisibleDoc(ctx, id);
       if (doc.status !== 'draft') fail(409, 'NOT_DRAFT', 'المستند ليس مسودة');
       if (doc.source_module === 'counts') fail(409, 'SOURCE_LOCKED', 'مستند جرد؛ يُدار من جلسة الجرد');
+      if (doc.source_module === 'purchases') fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُدار من مستنده');
       db.prepare("UPDATE inv_documents SET status = 'cancelled', cancelled_by = ?, cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(ctx.user.id, id);
       audit.fromCtx(ctx, { action: 'inventory.document_cancelled', source: 'inventory', entityType: 'inv_document', entityId: id, details: { type: doc.doc_type } });
       return id;
@@ -367,7 +368,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
     }
     function outAllowedChecks(c, item, lineRow, batch, explicit) {
       // الجودة والصلاحية وFEFO: للصرف والإرسال فقط؛ أي تجاوز = صلاحية + سبب
-      if (!RESTRICTED_OUT.includes(doc.doc_type)) return;
+      if (!RESTRICTED_OUT.includes(doc.doc_type) || opts.unrestricted) return;
       const reasons = [];
       if (wh.wh_type === 'quarantine') reasons.push('WAREHOUSE_QUARANTINE');
       if (batch) {
@@ -674,6 +675,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       if (doc.status === 'posted') fail(409, 'ALREADY_POSTED', 'المستند مرحّل من قبل', { number: doc.number });
       if (doc.status !== 'draft') fail(409, 'NOT_DRAFT', 'المستند ليس مسودة');
       if (doc.source_module === 'counts' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند جرد؛ يُرحَّل من جلسة الجرد');
+      if (doc.source_module === 'purchases' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُرحَّل من مستنده');
       if (!opts.internal) {
         postPerm(ctx, doc);
         if (masters.settingsRow().require_approval === 1 && !doc.approved_by) fail(409, 'APPROVAL_REQUIRED', 'المستند يتطلب اعتمادًا قبل الترحيل');
@@ -732,6 +734,65 @@ function createInventoryEngine(services, { masters, whAccess }) {
     audit.fromCtx(ctx, { action: 'inventory.reservation_consumed', source: 'inventory', entityType: 'inv_reservation', entityId: resId, details: { qty, consumed, status } });
   }
 
+  /**
+   * [م7] إعادة تقييم مجمع تكلفة دون تغيير الكمية (المصروفات الإضافية وفروق أسعار الموردين) — للوحدات الأخرى فقط.
+   * لكل مجمع (صنف، مخزن، دفعة): حركة خروج لرصيد موقع واحد بقيمته الحالية ثم حركة دخول بنفس الكمية بالقيمة ± المبلغ،
+   * فتبقى الكميات والأرصدة كما هي ويتغير المتوسط فقط. لا تعديل لأي حركة تاريخية. مستند تسوية زيادة (adjust_in) بمصدره،
+   * وقيده عبر services.ledger.post(): المخزون مقابل الحساب المقابل (وسيط الاستلام). القواعد نفسها: لا أثر رجعي، لا قيمة سالبة، لا جرد مجمّد.
+   * lines: [{ itemId, batchId, amount (بإشارة، بالعملة الأساسية) }]
+   */
+  function revalue(ctx, { warehouseId, date, reason, externalRef = null, counterAccountId, sourceModule = 'purchases', lines }) {
+    return inTransaction(db, () => {
+      const wh = db.prepare('SELECT * FROM inv_warehouses WHERE id = ?').get(warehouseId);
+      if (!wh) fail(404, 'NOT_FOUND', 'المخزن غير موجود');
+      ctx.access.assertBranch(wh.branch_id);
+      masters.checkAccount(counterAccountId, 'counter', 'counterAccountId');
+      const id = Number(db.prepare(`INSERT INTO inv_documents (doc_type, branch_id, warehouse_id, doc_date, source_module, external_ref, reason, counter_account_id, created_by, updated_by)
+        VALUES ('adjust_in', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(wh.branch_id, wh.id, date, sourceModule, externalRef, reason, counterAccountId, ctx.user.id, ctx.user.id).lastInsertRowid);
+      const doc = docRow(id);
+      preflight(ctx, doc);
+      const st = makeState(); const moves = []; const gl = []; let total = '0';
+      const insLine = db.prepare(`INSERT INTO inv_document_lines (doc_id, line_no, item_id, unit_id, qty, factor, base_qty, value, location_id, batch_id, notes)
+        VALUES (?, ?, ?, ?, ?, '1', ?, ?, ?, ?, ?)`);
+      let n = 0;
+      for (const x of lines) {
+        if (D.isZero(x.amount)) continue;
+        const item = itemRow(x.itemId);
+        const p = st.pool(item.id, wh.id, x.batchId || null);
+        if (frozenBy(wh.id, item.id, null)) fail(409, 'COUNT_IN_PROGRESS', 'جرد مجمّد على المخزن لهذا الصنف', { item: item.code });
+        if (p.lastDate && date < p.lastDate) fail(409, 'BACKDATED_MOVEMENT', 'لا ترحيل بتاريخ أقدم من آخر حركة على الصنف في هذا المخزن', { item: item.code, lastMovementDate: p.lastDate, date });
+        if (!D.gt(p.qty, '0')) fail(409, 'REVALUE_NO_STOCK', 'لا رصيد في المجمع لإعادة تقييمه', { item: item.code });
+        const loc = db.prepare(`SELECT loc_key, qty FROM inv_balances WHERE item_id = ? AND warehouse_id = ? AND batch_key = ? AND dec_cmp(qty, '0') > 0`).all(item.id, wh.id, x.batchId || 0)
+          .sort((a, b) => D.cmp(b.qty, a.qty) || a.loc_key - b.loc_key)[0];
+        if (!loc) fail(409, 'REVALUE_NO_STOCK', 'لا رصيد في المجمع لإعادة تقييمه', { item: item.code });
+        const q = loc.qty;
+        const outV = D.eq(q, p.qty) ? p.value : amt(D.div(D.mul(p.value, q), p.qty));
+        const inV = D.canonical(D.add(outV, x.amount));
+        if (D.isNegative(inV) || D.isNegative(D.add(p.value, x.amount))) fail(409, 'REVALUE_NEGATIVE', 'التخفيض أكبر من قيمة المخزون المتبقي', { item: item.code, value: p.value, amount: x.amount });
+        const invAcc = requireAcc(masters.accountFor(item, 'inventory'), item, 'inventory');
+        n += 1;
+        const lineId = Number(insLine.run(id, n, item.id, item.base_unit_id, q, q, D.canonical(D.abs(x.amount)), loc.loc_key || null, x.batchId || null,
+          `${D.isNegative(x.amount) ? '' : '+'}${D.canonical(x.amount)}`).lastInsertRowid);
+        const base0 = { line: { id: lineId }, item, whId: wh.id, branchId: wh.branch_id, locId: loc.loc_key || null, batchId: x.batchId || null, invAcc, glOn: true, qty: q };
+        p.qty = D.canonical(D.sub(p.qty, q)); p.value = D.canonical(D.sub(p.value, outV));
+        moves.push({ ...base0, direction: 'out', value: outV, unitCost: ucost(outV, q), poolQtyAfter: p.qty, poolValueAfter: p.value });
+        p.qty = D.canonical(D.add(p.qty, q)); p.value = D.canonical(D.add(p.value, inV));
+        moves.push({ ...base0, direction: 'in', value: inV, unitCost: ucost(inV, q), poolQtyAfter: p.qty, poolValueAfter: p.value });
+        const a = D.canonical(D.abs(x.amount));
+        if (D.isNegative(x.amount)) gl.push({ role: 'inventory', accountId: invAcc, debit: '0', credit: a }, { role: 'counter', accountId: counterAccountId, debit: a, credit: '0' });
+        else gl.push({ role: 'inventory', accountId: invAcc, debit: a, credit: '0' }, { role: 'counter', accountId: counterAccountId, debit: '0', credit: a });
+        total = D.canonical(D.add(total, a));
+      }
+      if (!n) fail(409, 'NO_LINES', 'لا مبالغ لإعادة التقييم');
+      const number = stamp(ctx, doc, total);
+      insertMoves(ctx, doc, { moves });
+      const glNumber = postGl(ctx, doc, netGl(gl, doc), `إعادة تقييم مخزون ${number}`);
+      audit.fromCtx(ctx, { action: 'inventory.document_revalued', source: 'inventory', entityType: 'inv_document', entityId: id, details: { number, date, reason, externalRef, sourceModule, glNumber,
+        lines: lines.filter((x) => !D.isZero(x.amount)).map((x) => ({ item: x.itemId, batch: x.batchId || null, amount: D.canonical(x.amount) })) } });
+      return { id, number, glNumber, total };
+    });
+  }
+
   // ── التحويل بين الفروع ──
   function createTransfer(doc, moveIds) {
     const to = db.prepare('SELECT * FROM inv_warehouses WHERE id = ?').get(doc.to_warehouse_id);
@@ -745,8 +806,8 @@ function createInventoryEngine(services, { masters, whAccess }) {
   }
 
   // ── العكس ──
-  function reverse(ctx, id, body = {}) {
-    need(ctx, 'inventory_documents.reverse');
+  function reverse(ctx, id, body = {}, opts = {}) {
+    if (!opts.internal) need(ctx, 'inventory_documents.reverse');
     const d = validator(body).str('reason', { required: true, min: 3, max: 500, multiline: true }).str('date', { pattern: DATE_RE }).done();
     return inTransaction(db, () => {
       const prior = replay(ctx, body.idempotencyKey, 'reverse');
@@ -754,6 +815,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       const o = getVisibleDoc(ctx, id);
       if (o.status !== 'posted') fail(409, 'NOT_POSTED', 'المستند غير مرحّل');
       if (o.doc_type === 'reversal') fail(409, 'CANNOT_REVERSE_REVERSAL', 'لا يُعكس مستند عكس');
+      if (o.source_module === 'purchases' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُعكس من مستنده');
       const already = db.prepare('SELECT number FROM inv_documents WHERE reverses_id = ?').get(id);
       if (already) fail(409, 'ALREADY_REVERSED', 'المستند معكوس من قبل', { reversal: already.number });
       const date = d.date || (today() > o.doc_date ? today() : o.doc_date);
@@ -1095,7 +1157,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
     });
   }
 
-  return { createDraft, updateDraft, cancelDraft, approve, post, preview, reverse, receive, closeTransfer, get, list, verify, rebuild,
+  return { createDraft, updateDraft, cancelDraft, approve, post, preview, reverse, revalue, receive, closeTransfer, get, list, verify, rebuild,
     getVisibleDoc, visibleDoc, usableOnHand, reservedRemaining, frozenBy, replay, remember, decimalIn, MANUAL_TYPES, QUALITY };
 }
 

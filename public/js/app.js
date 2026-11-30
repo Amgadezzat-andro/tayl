@@ -17,6 +17,7 @@
     { group: 'nav.group.ledger', items: ['journal', 'openingEntries', 'journalRegister', 'accountStatement', 'trialBalance', 'yearEnd', 'yearEndReports', 'documentSeries'] },
     { group: 'nav.group.reports', items: ['financialStatements', 'fsSettings'] },   // [م5]
     { group: 'nav.group.inventory', items: ['invDashboard', 'invItems', 'invGroups', 'invUnits', 'invWarehouses', 'invDocuments', 'invTransfers', 'invCounts', 'invBatches', 'invReservations', 'invSettings', 'invReports'] },   // [م6]
+    { group: 'nav.group.purchasing', items: ['purDashboard', 'purSuppliers', 'purSupplierGroups', 'purRequisitions', 'purRfqs', 'purOrders', 'purReceipts', 'purInvoices', 'purMatching', 'purLandedCosts', 'purReturns', 'purAccounts', 'purPayments', 'purReports', 'purSettings'] },   // [م7]
     { group: 'nav.group.admin', items: ['company', 'branches', 'users', 'roles', 'settings', 'audit'] },
     { group: null, items: ['account'] },
   ];
