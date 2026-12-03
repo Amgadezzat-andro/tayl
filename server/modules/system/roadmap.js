@@ -14,7 +14,7 @@ module.exports = [
   { id: 'parties',        group: 'finance', ar: 'العملاء والموردون', en: 'Customers & Suppliers' },
   { id: 'cash-bank',      group: 'finance', ar: 'الخزينة والبنوك: القبض والصرف والتسوية البنكية', en: 'Treasury & banks: receipts, payments & reconciliation' },   // [م8]
   { id: 'notes',          group: 'finance', ar: 'أوراق القبض والدفع', en: 'Notes Receivable & Payable' },
-  { id: 'sales',          group: 'trade', ar: 'المبيعات والمرتجعات', en: 'Sales & Returns' },
+  { id: 'sales',          group: 'trade', ar: 'العملاء والمبيعات والمرتجعات والتحصيلات', en: 'Customers, Sales, Returns & Receivables' },   // [م10]
   { id: 'purchasing',     group: 'trade', ar: 'المشتريات والمرتجعات والموردون', en: 'Purchases, Returns & Payables' },   // [م7]
   { id: 'units',          group: 'inventory', ar: 'وحدات القياس', en: 'Units of Measure' },
   { id: 'inventory',      group: 'inventory', ar: 'المخازن والأصناف', en: 'Warehouses & Items' },

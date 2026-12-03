@@ -26,6 +26,11 @@ function createVouchers(services, B) {
     return v;
   }
   const perm = (kind, action) => `treasury_${kind === 'receipt' ? 'receipts' : 'payments'}.${action}`;
+  // [م10] امتداد متوافق للوحدات الأخرى (المبيعات): opts.internal = الوحدة المستدعية تحققت من صلاحياتها (مثل محرك المخزون)،
+  // وحراس الحساب المقابل (يمنعون سندًا عامًا على حساب مراقبة لوحدة فرعية)، ومستمعو أحداث الشيكات (رفض/ارتداد يعيد فتح رصيد العميل).
+  const counterGuards = [];
+  const chequeListeners = [];
+  const needIf = (ctx, opts, p) => { if (!opts.internal) need(ctx, p); };
 
   function parse(body, partial) {
     const d = validator(body, { partial }).id('treasuryId', { required: !partial }).str('voucherDate', { required: !partial, pattern: B.DATE_RE })
@@ -37,7 +42,7 @@ function createVouchers(services, B) {
     return d;
   }
   /** التحقق المشترك (حفظ وترحيل): الخزينة، الحساب المقابل والصلاحية، الطرف، طريقة الدفع والشيك. */
-  function validate(ctx, kind, v) {
+  function validate(ctx, kind, v, opts = {}) {
     const t = B.treasury(ctx, v.treasury_id);
     if (v.method === 'cheque') {
       if (!v.cheque_no) throw field('chequeNo', 'REQUIRED');
@@ -67,18 +72,19 @@ function createVouchers(services, B) {
     }
     if (v.cost_center_id != null) services.costCenters.assertUsable(v.cost_center_id, ctx);
     if (v.payment_method_id != null) services.paymentMethods.assertUsable(v.payment_method_id, ctx);
+    for (const g of counterGuards) g(ctx, kind, v, opts);
     return t;
   }
-  function create(ctx, kind, body) {
-    need(ctx, perm(kind, 'create'));
+  function create(ctx, kind, body, opts = {}) {
+    needIf(ctx, opts, perm(kind, 'create'));
     const d = parse(body, false);
-    if (d.method === 'cheque') need(ctx, 'treasury_cheques.create');
+    if (d.method === 'cheque') needIf(ctx, opts, 'treasury_cheques.create');
     return inTransaction(db, () => {
       const t = B.treasury(ctx, d.treasuryId);
       const rate = B.rateFor(ctx, t.currency_id, d.voucherDate, body);
       const v = { treasury_id: t.id, method: d.method, cheque_no: d.chequeNo ?? null, unallocated: d.unallocated ? 1 : 0, counter_account_id: d.counterAccountId ?? null,
         supplier_id: d.supplierId ?? null, party_type: d.partyType || (d.supplierId ? 'supplier' : 'other'), cost_center_id: d.costCenterId ?? null, payment_method_id: d.paymentMethodId ?? null, is_opening: d.isOpening ? 1 : 0 };
-      validate(ctx, kind, v);
+      validate(ctx, kind, v, opts);
       if (!B.D.eq(B.amt(d.amount, rate.code), d.amount)) throw field('amount', 'TOO_PRECISE');
       const id = Number(db.prepare(`INSERT INTO trs_vouchers (kind, is_opening, branch_id, treasury_id, voucher_date, party_type, party_name, supplier_id, counter_account_id, unallocated, cost_center_id,
         purpose, method, payment_method_id, reference, cheque_no, cheque_bank, cheque_due_date, currency_id, rate, rate_id, rate_source, rate_reason, amount, override_reason, statement_line_id, notes, created_by)
@@ -146,14 +152,14 @@ function createVouchers(services, B) {
     });
   }
 
-  function post(ctx, kind, id, body = {}) {
-    need(ctx, perm(kind, 'post'));
+  function post(ctx, kind, id, body = {}, opts = {}) {
+    needIf(ctx, opts, perm(kind, 'post'));
     return B.once(ctx, body.idempotencyKey, `${kind}.post`, () => {
       const v = visible(ctx, id, kind);
       if (v.status === 'posted') fail(409, 'ALREADY_POSTED', 'السند مرحّل من قبل', { number: v.number });
       if (!['draft', 'submitted', 'approved'].includes(v.status)) fail(409, 'NOT_DRAFT', 'السند ليس مسودة');
       if (kind === 'payment' && B.settings().require_payment_approval === 1 && v.status !== 'approved') fail(409, 'APPROVAL_REQUIRED', 'سند الصرف يتطلب اعتمادًا قبل الترحيل');
-      const t = validate(ctx, kind, v);
+      const t = validate(ctx, kind, v, opts);
       B.preflight(ctx, v.branch_id, v.voucher_date, { reason: body.periodReason || v.override_reason, docLabel: `${kind} ${id}` });
       // المرجع المكرر (رقم التحويل/الإيداع) لنفس الخزينة والنوع
       if (v.reference) {
@@ -197,8 +203,8 @@ function createVouchers(services, B) {
       return { id, number: num.number, glNumber: j.glNumber, baseAmount: baseAmt };
     });
   }
-  function reverse(ctx, kind, id, body = {}) {
-    need(ctx, perm(kind, 'reverse'));
+  function reverse(ctx, kind, id, body = {}, opts = {}) {
+    needIf(ctx, opts, perm(kind, 'reverse'));
     const d = validator(body).str('reason', { required: true, min: 3, max: 500, multiline: true }).str('date', { pattern: B.DATE_RE }).done();
     return B.once(ctx, body.idempotencyKey, `${kind}.reverse`, () => {
       const v = visible(ctx, id, kind);
@@ -301,6 +307,7 @@ function createVouchers(services, B) {
       }
       db.prepare('UPDATE trs_cheques SET status = ?, status_date = ?, status_reason = ? WHERE id = ?').run(spec[1], date, d.reason ?? null, c.id);
       db.prepare('INSERT INTO trs_cheque_events (cheque_id, from_status, to_status, event_date, journal_id, reason, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)').run(c.id, c.status, spec[1], date, j ? j.journalId : null, d.reason ?? null, ctx.user.id);
+      for (const fn of chequeListeners) fn(ctx, { action, cheque: c, voucher: v, journal: j, date, reason: d.reason ?? null });   // [م10] في المعاملة نفسها
       audit.fromCtx(ctx, { action: `treasury.cheque_${action}`, source: 'cash-bank', entityType: 'trs_cheque', entityId: c.id, details: { cheque: c.cheque_no, from: c.status, to: spec[1], date, reason: d.reason ?? null, glNumber: j ? j.glNumber : null } });
       return { id: c.id, status: spec[1], glNumber: j ? j.glNumber : null };
     });
@@ -321,7 +328,8 @@ function createVouchers(services, B) {
         .map((e) => ({ from: e.from_status, to: e.to_status, date: e.event_date, glNumber: e.gl_number, reason: e.reason })) })) };
   }
 
-  return { create, update, cancel, submit, approve, post, reverse, get, list, chequeAction, chequeList, row, PARTY, METHODS, ACTIONS };
+  return { create, update, cancel, submit, approve, post, reverse, get, list, chequeAction, chequeList, row, PARTY, METHODS, ACTIONS,
+    addCounterGuard: (fn) => counterGuards.push(fn), onChequeEvent: (fn) => chequeListeners.push(fn) };
 }
 
 module.exports = { createVouchers };

@@ -18,6 +18,8 @@
     { group: 'nav.group.treasury', items: ['trsDashboard', 'treasury', 'trsBanks', 'trsReceipts', 'trsPayments', 'trsTransfers', 'trsChequesIn', 'trsChequesOut', 'trsReconciliations', 'trsCashBook', 'trsBankBook', 'trsLiquidity', 'trsReports', 'trsSettings'] },   // [م8]
     { group: 'nav.group.fixedAssets', items: ['faDashboard', 'faAssets', 'faCategories', 'faNewAsset', 'faUnderConstruction', 'faProjects', 'faCapitalization', 'faSchedule', 'faDepRun', 'faDepRuns',
       'faImprovements', 'faImpairments', 'faTransfers', 'faDisposals', 'faCounts', 'faHistory', 'faReports', 'faSettings'] },   // [م9]
+    { group: 'nav.group.sales', items: ['salDashboard', 'salCustomers', 'salStatement', 'salQuotations', 'salOrders', 'salDeliveries', 'salInvoices', 'salReturns', 'salReceipts', 'salNotes',
+      'salCustomerReports', 'salSalesReports', 'salControlReports', 'salSettings'] },   // [م10]
     { group: 'nav.group.purchasing', items: ['purDashboard', 'purSuppliers', 'purSupplierGroups', 'purRequisitions', 'purRfqs', 'purOrders', 'purReceipts', 'purInvoices', 'purMatching', 'purLandedCosts', 'purReturns', 'purAccounts', 'purPayments', 'purReports', 'purSettings'] },   // [م7]
     { group: 'nav.group.inventory', items: ['invDashboard', 'invItems', 'invGroups', 'invUnits', 'invWarehouses', 'invDocuments', 'invTransfers', 'invCounts', 'invBatches', 'invReservations', 'invSettings', 'invReports'] },   // [م6]
     { group: 'nav.group.reference', items: ['paymentTerms', 'paymentMethods', 'units'] },

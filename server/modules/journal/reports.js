@@ -10,6 +10,9 @@ const TRS_REF = `(CASE j.source_kind WHEN 'receipt' THEN (SELECT number FROM trs
 // [م9] قيود الأصول الثابتة: مرجعها رقم المستند أو دفعة الإهلاك أو النقل
 const FA_REF = `(CASE j.source_kind WHEN 'document' THEN (SELECT number FROM fa_documents WHERE id = j.source_id) WHEN 'depreciation' THEN (SELECT number FROM fa_dep_runs WHERE id = j.source_id)
   WHEN 'transfer' THEN (SELECT number FROM fa_transfers WHERE id = j.source_id) ELSE NULL END)`;
+// [م10] قيود المبيعات: مرجعها رقم الفاتورة/الإشعار أو المردود
+const SAL_REF = `(CASE j.source_kind WHEN 'return' THEN (SELECT number FROM sal_returns WHERE id = j.source_id) WHEN 'settlement' THEN NULL WHEN 'reversal' THEN NULL
+  ELSE (SELECT number FROM sal_invoices WHERE id = j.source_id) END)`;
 
 /**
  * التقارير الثلاثة للمرحلة 3: دفتر اليومية، كشف الحساب، ميزان المراجعة.
@@ -35,6 +38,7 @@ function registerReports(router, services) {
   const { db, decimal: D, audit } = services;
   const hasTrsTables = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trs_journals'").get();
   const hasFaTables = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fa_journals'").get();
+  const hasSalTables = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sal_journals'").get();
   const base = () => services.ledger.baseCurrency().code;
   const fmt = (x, cur) => D.format(x, 'amount', cur || base());
   const P = (a) => ({ permission: `ledger.${a}` });
@@ -123,8 +127,10 @@ function registerReports(router, services) {
     const hasFa = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fa_journals'").get();
     const faMeta = hasFa ? db.prepare(`SELECT j.source_kind, j.description, b.code branch_code, ${FA_REF} reference FROM fa_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?`) : null;
     const fa = (id) => { const m = (faMeta && faMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: m.reference, entry_type: 'fixed_assets_' + m.source_kind }; };
+    const salMeta = hasSalTables() ? db.prepare(`SELECT j.source_kind, j.description, b.code branch_code, ${SAL_REF} reference FROM sal_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?`) : null;
+    const sal = (id) => { const m = (salMeta && salMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: m.reference, entry_type: 'sales_' + m.source_kind }; };
     const items = docs.slice(0, limit).map((d) => {
-      const m = d.source_type === 'journal' ? meta.get(d.source_id) : d.source_type === 'inventory' ? inv(d.source_id) : d.source_type === 'purchasing' ? pur(d.source_id) : d.source_type === 'treasury' ? trs(d.source_id) : d.source_type === 'fixed_assets' ? fa(d.source_id) : ye(d.source_id);
+      const m = d.source_type === 'journal' ? meta.get(d.source_id) : d.source_type === 'inventory' ? inv(d.source_id) : d.source_type === 'purchasing' ? pur(d.source_id) : d.source_type === 'treasury' ? trs(d.source_id) : d.source_type === 'fixed_assets' ? fa(d.source_id) : d.source_type === 'sales' ? sal(d.source_id) : ye(d.source_id);
       return {
         sourceType: d.source_type, sourceId: d.source_id, number: d.doc_number, date: d.posting_date, branchCode: m.branch_code,
         entryType: m.entry_type, description: m.description, reference: m.reference, reason: m.reason,
@@ -168,13 +174,14 @@ function registerReports(router, services) {
     const n = db.prepare(`SELECT count(*) n FROM gl_entries g WHERE ${where} AND g.posting_date BETWEEN ? AND ?`).get(...p, from, to).n;
     if (n > MAX_STATEMENT_ROWS) throw new HttpError(409, 'REPORT_TOO_LARGE', 'الحركات أكثر من حد الكشف؛ ضيّق الفترة', { rows: n, max: MAX_STATEMENT_ROWS });
     // ترتيب محاسبي: تاريخ الترحيل ثم تسلسل الترحيل نفسه (ترتيب كتابة الأستاذ)
-    const rows = db.prepare(`SELECT g.*, a.code account_code, cc.code cc_code, cu.code currency_code, coalesce(e.reference, iv.number, ${PUR_REF.replace(/\bj\./g, 'pj.')}${hasTrsTables() ? ', ' + TRS_REF.replace(/\bj\./g, 'tj.') : ''}${hasFaTables() ? ', ' + FA_REF.replace(/\bj\./g, 'fj.') : ''}) reference, e.entry_type
+    const rows = db.prepare(`SELECT g.*, a.code account_code, cc.code cc_code, cu.code currency_code, coalesce(e.reference, iv.number, ${PUR_REF.replace(/\bj\./g, 'pj.')}${hasTrsTables() ? ', ' + TRS_REF.replace(/\bj\./g, 'tj.') : ''}${hasFaTables() ? ', ' + FA_REF.replace(/\bj\./g, 'fj.') : ''}${hasSalTables() ? ', ' + SAL_REF.replace(/\bj\./g, 'sj.') : ''}) reference, e.entry_type
       FROM gl_entries g JOIN accounts a ON a.id = g.account_id JOIN currencies cu ON cu.id = g.currency_id
       LEFT JOIN cost_centers cc ON cc.id = g.cost_center_id LEFT JOIN journal_entries e ON g.source_type = 'journal' AND e.id = g.source_id
       LEFT JOIN inv_documents iv ON g.source_type = 'inventory' AND iv.id = g.source_id
       LEFT JOIN pur_journals pj ON g.source_type = 'purchasing' AND pj.id = g.source_id
       ${hasTrsTables() ? "LEFT JOIN trs_journals tj ON g.source_type = 'treasury' AND tj.id = g.source_id" : ''}
       ${hasFaTables() ? "LEFT JOIN fa_journals fj ON g.source_type = 'fixed_assets' AND fj.id = g.source_id" : ''}
+      ${hasSalTables() ? "LEFT JOIN sal_journals sj ON g.source_type = 'sales' AND sj.id = g.source_id" : ''}
       WHERE ${where} AND g.posting_date BETWEEN ? AND ? ORDER BY g.posting_date, g.id`).all(...p, from, to);
     let bal = D.sub(op.d, op.c);
     let fbal = cur ? D.sub(op.fd, op.fc) : null;

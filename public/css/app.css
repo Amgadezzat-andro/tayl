@@ -346,3 +346,11 @@ table.compact td, table.compact th { padding: 4px 8px; }
 .shell.nav-collapsed { grid-template-columns: auto 1fr; }
 .shell.nav-collapsed .side { padding: 8px; width: auto; }
 .shell.nav-collapsed .side > :not(.nav-tools), .shell.nav-collapsed .nav-search, .shell.nav-collapsed #nav-all { display: none; }
+
+/* [م10] لوحة المبيعات: أعمدة نسبية بسيطة (العرض فقط؛ الأرقام من الخادم) */
+.sal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.sal-bars { display: grid; gap: 6px; }
+.sal-bar { display: grid; grid-template-columns: minmax(70px, 30%) 1fr auto; gap: 8px; align-items: center; font-size: .88rem; }
+.sal-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.sal-bar-track { block-size: 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; }
+.sal-bar-fill { display: block; block-size: 100%; background: var(--navy-2); }

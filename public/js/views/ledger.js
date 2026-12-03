@@ -83,7 +83,9 @@ TAYL.views = TAYL.views || {};
         : r.sourceType === 'treasury' && app.can('treasury_reports.view')   // [م8] القيد ← مستند الخزينة
           ? el('a', { href: '#/trsJournal?id=' + r.sourceId, dir: 'ltr', text: label })
           : r.sourceType === 'fixed_assets' && (app.can('fa_assets.view') || app.can('fa_reports.view'))   // [م9] القيد ← مستند الأصول
-            ? el('a', { href: '#/faJournal?id=' + r.sourceId, dir: 'ltr', text: label }) : el('span', { dir: 'ltr', text: label }));
+            ? el('a', { href: '#/faJournal?id=' + r.sourceId, dir: 'ltr', text: label })
+            : r.sourceType === 'sales' && app.can('sales.view')   // [م10] القيد ← مستند المبيعات
+              ? el('a', { href: '#/salJournal?id=' + r.sourceId, dir: 'ltr', text: label }) : el('span', { dir: 'ltr', text: label }));
 
   // ── دفتر اليومية ──
   const jrState = {};
