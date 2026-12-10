@@ -20,6 +20,8 @@
       'faImprovements', 'faImpairments', 'faTransfers', 'faDisposals', 'faCounts', 'faHistory', 'faReports', 'faSettings'] },   // [م9]
     { group: 'nav.group.sales', items: ['salDashboard', 'salCustomers', 'salStatement', 'salQuotations', 'salOrders', 'salDeliveries', 'salInvoices', 'salReturns', 'salReceipts', 'salNotes',
       'salCustomerReports', 'salSalesReports', 'salControlReports', 'salSettings'] },   // [م10]
+    { group: 'nav.group.manufacturing', items: ['mfgDashboard', 'mfgProducts', 'mfgBoms', 'mfgBom', 'mfgStages', 'mfgWorkCenters', 'mfgOrders', 'mfgOrder', 'mfgMrp', 'mfgIssues', 'mfgReturns',
+      'mfgLabor', 'mfgOverhead', 'mfgAllocations', 'mfgWip', 'mfgReceipts', 'mfgScrap', 'mfgCosting', 'mfgVariances', 'mfgSettings', 'mfgReports'] },   // [م11]
     { group: 'nav.group.purchasing', items: ['purDashboard', 'purSuppliers', 'purSupplierGroups', 'purRequisitions', 'purRfqs', 'purOrders', 'purReceipts', 'purInvoices', 'purMatching', 'purLandedCosts', 'purReturns', 'purAccounts', 'purPayments', 'purReports', 'purSettings'] },   // [م7]
     { group: 'nav.group.inventory', items: ['invDashboard', 'invItems', 'invGroups', 'invUnits', 'invWarehouses', 'invDocuments', 'invTransfers', 'invCounts', 'invBatches', 'invReservations', 'invSettings', 'invReports'] },   // [م6]
     { group: 'nav.group.reference', items: ['paymentTerms', 'paymentMethods', 'units'] },

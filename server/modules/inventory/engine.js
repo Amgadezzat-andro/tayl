@@ -232,6 +232,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       if (doc.source_module === 'counts') fail(409, 'SOURCE_LOCKED', 'مستند جرد؛ يُدار من جلسة الجرد');
       if (doc.source_module === 'purchases') fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُدار من مستنده');
       if (doc.source_module === 'sales') fail(409, 'SOURCE_LOCKED', 'مستند صادر من المبيعات؛ يُدار من مستنده');   // [م10]
+      if (doc.source_module === 'manufacturing') fail(409, 'SOURCE_LOCKED', 'مستند صادر من التصنيع؛ يُدار من مستنده');   // [م11]
       db.prepare("UPDATE inv_documents SET status = 'cancelled', cancelled_by = ?, cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(ctx.user.id, id);
       audit.fromCtx(ctx, { action: 'inventory.document_cancelled', source: 'inventory', entityType: 'inv_document', entityId: id, details: { type: doc.doc_type } });
       return id;
@@ -678,6 +679,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       if (doc.source_module === 'counts' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند جرد؛ يُرحَّل من جلسة الجرد');
       if (doc.source_module === 'purchases' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُرحَّل من مستنده');
       if (doc.source_module === 'sales' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المبيعات؛ يُرحَّل من مستنده');   // [م10]
+      if (doc.source_module === 'manufacturing' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من التصنيع؛ يُرحَّل من مستنده');   // [م11]
       if (!opts.internal) {
         postPerm(ctx, doc);
         if (masters.settingsRow().require_approval === 1 && !doc.approved_by) fail(409, 'APPROVAL_REQUIRED', 'المستند يتطلب اعتمادًا قبل الترحيل');
@@ -819,6 +821,7 @@ function createInventoryEngine(services, { masters, whAccess }) {
       if (o.doc_type === 'reversal') fail(409, 'CANNOT_REVERSE_REVERSAL', 'لا يُعكس مستند عكس');
       if (o.source_module === 'purchases' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المشتريات؛ يُعكس من مستنده');
       if (o.source_module === 'sales' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من المبيعات؛ يُعكس من مستنده');   // [م10]
+      if (o.source_module === 'manufacturing' && !opts.internal) fail(409, 'SOURCE_LOCKED', 'مستند صادر من التصنيع؛ يُعكس من مستنده');   // [م11]
       const already = db.prepare('SELECT number FROM inv_documents WHERE reverses_id = ?').get(id);
       if (already) fail(409, 'ALREADY_REVERSED', 'المستند معكوس من قبل', { reversal: already.number });
       const date = d.date || (today() > o.doc_date ? today() : o.doc_date);

@@ -31,7 +31,9 @@ test('app: أول تشغيل ينشئ القاعدة والجداول بلا ن�
     // المرحلة 9
     'fixed-assets/0001_fixed_assets',
     // المرحلة 10
-    'sales/0001_sales']);
+    'sales/0001_sales',
+    // المرحلة 11
+    'manufacturing/0001_manufacturing']);
   assert.equal(app.preMigrationBackup, null);
   assert.equal(app.db.prepare("SELECT value FROM app_meta WHERE key='app_id'").get().value, 'TAYL');
   await app.close();
