@@ -149,7 +149,7 @@ TAYL.views = TAYL.views || {};
     ],
     toBody(v, row) {
       const b = { ...v };
-      for (const k of ['groupId', 'baseUnitId', 'inventoryAccountId', 'issueAccountId', 'adjustmentAccountId']) if (k in b) b[k] = b[k] ? b[k].id : null;
+      for (const k of ['groupId', 'baseUnitId', 'inventoryAccountId', 'issueAccountId', 'adjustmentAccountId']) if (k in b) b[k] = b[k] ?? null; // [م8] ui.form يعيد المعرّف نفسه
       for (const k of ['minQty', 'reorderQty', 'maxQty', 'barcode', 'itemType']) if (b[k] === '') b[k] = null;
       if (!row && b.itemType === null) delete b.itemType;
       if (row) for (const k of ['isStock', 'trackBatches', 'trackExpiry', 'trackSerials']) if (b[k] === row[k]) delete b[k];
@@ -184,7 +184,7 @@ TAYL.views = TAYL.views || {};
     ],
     toBody(v) {
       const b = { ...v };
-      for (const k of ['parentId', 'inventoryAccountId', 'issueAccountId', 'adjustmentAccountId']) if (k in b) b[k] = b[k] ? b[k].id : null;
+      for (const k of ['parentId', 'inventoryAccountId', 'issueAccountId', 'adjustmentAccountId']) if (k in b) b[k] = b[k] ?? null; // [م8] ui.form يعيد المعرّف نفسه
       if (b.defaultItemType === '') b.defaultItemType = null;
       return b;
     },

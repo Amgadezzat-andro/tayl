@@ -5185,5 +5185,15 @@
   "val.NOT_ORDER_PRODUCT": "ليس منتج الأمر",
   "val.SAME_STAGE": "المرحلة نفسها",
   "perm.res.mfg_work_centers": "مراكز الإنتاج",
-  "perm.res.mfg_stages": "مراحل الإنتاج"
+  "perm.res.mfg_stages": "مراحل الإنتاج",
+  "dash.state.complete": "مكتملة",
+  "dash.state.partial": "غير مكتملة",
+  "dash.state.planned": "مخططة",
+  "dash.state.review": "تحتاج مراجعة",
+  "dash.stateHint.complete": "الوظائف الأساسية منفذة ومختبرة",
+  "dash.stateHint.partial": "موجودة وبها وظائف ناقصة",
+  "dash.stateHint.review": "بها مشكلات مكتشفة يجب إصلاحها",
+  "dash.stateHint.planned": "لم تُنفذ بعد",
+  "dash.reviewedOn": "آخر مراجعة فعلية: {date} — التفاصيل في docs/ERP_GAP_ANALYSIS.md",
+  "status.modulesComplete": "الوحدات المكتملة"
 }

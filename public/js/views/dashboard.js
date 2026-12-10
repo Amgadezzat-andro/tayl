@@ -6,6 +6,7 @@ TAYL.views.dashboard = (() => {
   const { el, t, panel, name, dateTime, badge } = TAYL.ui;
   const api = TAYL.api;
   const GROUP_ORDER = ['foundation', 'finance', 'trade', 'inventory', 'production', 'assets', 'reports', 'operations'];
+  const STATE_CLASS = { complete: 'ok', partial: 'warn', review: 'bad', planned: 'muted' };
 
   function fact(label, value, cls) {
     return el('div', null, el('dt', { text: label }), el('dd', { class: cls, text: value }));
@@ -26,14 +27,21 @@ TAYL.views.dashboard = (() => {
       .filter(([, v]) => v !== null)
       .map(([k, v]) => el('div', { class: 'stat' }, el('span', { class: 'stat-value', text: String(v) }), el('span', { class: 'stat-label', text: t(k) })));
 
+    // [مراجعة 1.2.0] حالة كل وحدة من المراجعة الفعلية (docs/ERP_GAP_ANALYSIS.md)، لا من مجرد وجود شاشاتها
+    const ar = window.I18N.lang === 'ar';
+    const stateBadge = (st) => badge('dash.state.' + st, STATE_CLASS[st] || 'muted');
     const roadmap = modules ? GROUP_ORDER.map((g) => {
       const items = modules.roadmap.filter((r) => r.group === g);
       if (!items.length) return null;
       return el('div', { class: 'rm-group' }, el('h3', { text: t('group.' + g) }),
-        el('ul', { class: 'rm-list' }, items.map((it) => el('li', { class: it.status === 'active' ? 'active' : '' },
-          el('span', { text: window.I18N.lang === 'ar' ? it.ar : it.en }),
-          badge(it.status === 'active' ? 'dash.moduleActive' : 'dash.modulePlanned', it.status === 'active' ? 'ok' : 'muted')))));
+        el('ul', { class: 'rm-list' }, items.map((it) => el('li', { class: it.state !== 'planned' ? 'active' : '' },
+          el('span', null, el('span', { text: ar ? it.ar : it.en }),
+            (ar ? it.noteAr : it.noteEn) ? el('span', { class: 'rm-note', text: ar ? it.noteAr : it.noteEn }) : null),
+          stateBadge(it.state || (it.status === 'active' ? 'complete' : 'planned'))))));
     }) : null;
+    const legend = modules ? el('div', { class: 'rm-legend' },
+      ['complete', 'partial', 'review', 'planned'].map((st) => el('span', null, stateBadge(st), el('span', { class: 'muted', text: t('dash.stateHint.' + st) }))),
+      modules.reviewedOn ? el('p', { class: 'muted', text: t('dash.reviewedOn', { date: modules.reviewedOn }) }) : null) : null;
 
     // P9: سنة مالية انتهت ولم تُقفل لكل الفروع (مركز الإقفال السنوي) ⇒ نتائج ما بعدها غير نهائية
     const yearWarnings = ledger && ledger.warnings.length ? el('div', { class: 'notice warn', role: 'status' },
@@ -60,6 +68,7 @@ TAYL.views.dashboard = (() => {
           fact(t('status.version'), info ? info.version : '—'),
           fact(t('status.migrations'), info ? String(info.migrations.length) : '—'),
           fact(t('status.modules'), modules ? `${modules.roadmap.filter((r) => r.status === 'active').length} / ${modules.roadmap.length}` : '—'),
+          fact(t('status.modulesComplete'), modules ? `${modules.roadmap.filter((r) => r.state === 'complete').length} / ${modules.roadmap.length}` : '—'),
         )),
       dash.lastLogins ? panel('dash.lastLogins', TAYL.ui.table({
         columns: [
@@ -69,7 +78,7 @@ TAYL.views.dashboard = (() => {
         ],
         rows: dash.lastLogins,
       })) : null,
-      roadmap ? panel('dash.roadmap', el('div', { class: 'rm-grid' }, roadmap)) : null,
+      roadmap ? panel('dash.roadmap', legend, el('div', { class: 'rm-grid' }, roadmap)) : null,
     );
   }
 

@@ -5185,5 +5185,15 @@
   "val.NOT_ORDER_PRODUCT": "Not the order product",
   "val.SAME_STAGE": "Same stage",
   "perm.res.mfg_work_centers": "Work centers",
-  "perm.res.mfg_stages": "Production stages"
+  "perm.res.mfg_stages": "Production stages",
+  "dash.state.complete": "Complete",
+  "dash.state.partial": "Incomplete",
+  "dash.state.planned": "Planned",
+  "dash.state.review": "Needs review",
+  "dash.stateHint.complete": "Core functions implemented and tested",
+  "dash.stateHint.partial": "Exists with missing functions",
+  "dash.stateHint.review": "Has known issues to fix",
+  "dash.stateHint.planned": "Not implemented yet",
+  "dash.reviewedOn": "Last actual review: {date} — details in docs/ERP_GAP_ANALYSIS.md",
+  "status.modulesComplete": "Complete modules"
 }

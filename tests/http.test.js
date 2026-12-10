@@ -32,6 +32,10 @@ test('http: health و info و modules', async (t) => {
   assert.equal(mods.roadmap.length, 27);       // م2 أضافت: العملات، شروط السداد، وحدات القياس؛ م4: الإقفال السنوي؛ م5: القوائم المالية
   assert.deepEqual(mods.roadmap.filter((r) => r.status === 'active').map((r) => r.id).sort(),
     ['cash-bank', 'chart-accounts', 'company-setup', 'cost-centers', 'currencies', 'financial-statements', 'fiscal-years', 'fixed-assets', 'inventory', 'journal', 'manufacturing', 'payment-terms', 'purchasing', 'sales', 'security', 'treasury', 'units', 'year-end']);   // م3: journal، م4: year-end، م6: inventory، م7: purchasing، م8: cash-bank، م9: fixed-assets، م10: sales، م11: manufacturing
+  // [مراجعة 1.2.0] حالة المراجعة الفعلية: قيم معتمدة فقط، والبنود بلا وحدة منفّذة = مخططة، وتاريخ المراجعة معلن
+  assert.ok(mods.roadmap.every((r) => ['complete', 'partial', 'planned', 'review'].includes(r.state)), 'state');
+  assert.deepEqual(mods.roadmap.filter((r) => r.state === 'planned').map((r) => r.id).sort(), ['notes', 'sales-reps']);
+  assert.equal(mods.reviewedOn, '2026-12-10');
   assert.deepEqual(mods.loaded.map((m) => m.name), ['system', 'company-setup', 'security', 'fiscal-years', 'chart-accounts', 'cost-centers', 'currencies', 'treasury', 'payment-terms', 'units', 'numbering', 'journal', 'year-end', 'financial-statements', 'inventory', 'purchasing', 'cash-bank', 'fixed-assets', 'sales', 'manufacturing']);
 });
 

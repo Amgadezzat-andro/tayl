@@ -28,7 +28,12 @@ module.exports = {
       const loaded = new Set(modules.map((m) => m.name));
       return {
         loaded: modules.map((m) => ({ name: m.name, version: m.version })),
-        roadmap: roadmap.map((r) => ({ ...r, status: loaded.has(r.id) ? 'active' : 'planned' })),
+        // [مراجعة 1.2.0] state: حالة المراجعة، وتُفرض planned إن لم يُحمَّل ما ينفّذ البند
+        roadmap: roadmap.map((r) => {
+          const provided = loaded.has(r.id) || (r.providedBy || []).some((m) => loaded.has(m));
+          return { ...r, status: loaded.has(r.id) ? 'active' : 'planned', state: provided ? r.state : 'planned' };
+        }),
+        reviewedOn: roadmap.REVIEWED_ON,
       };
     });
   },
