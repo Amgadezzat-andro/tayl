@@ -72,6 +72,11 @@ module.exports = {
     services.fiscal.registerPeriodActivity('manufacturing', (d, periodId) => d.prepare('SELECT count(*) c FROM mfg_journals WHERE fiscal_period_id = ?').get(periodId).c
       + d.prepare("SELECT count(*) c FROM mfg_material_docs WHERE fiscal_period_id = ? AND status <> 'draft'").get(periodId).c);
     // فحص سلامة الأستاذ يشمل التصنيع: كل قيد تصنيع بسطوره في الأستاذ، ودفتر WIP لكل حساب = رصيد الحساب من قيود التصنيع ومستندات المخزون الصادرة عنه
+    // [v1.2.1 FIX-07/08] حساب مراقبة الإنتاج تحت التشغيل: دفتر WIP لكل أمر بحساب الأمر وفرعه
+    services.ledger.registerControl({ key: 'wip', label: { ar: 'إنتاج تحت التشغيل', en: 'Work in process' },
+      accounts: () => [...new Set(db.prepare('SELECT DISTINCT wip_account_id a FROM mfg_orders UNION SELECT wip_account_id FROM mfg_settings').all().map((r) => r.a).filter(Boolean))],
+      subledger: () => db.prepare('SELECT o.branch_id, o.wip_account_id a, dec_sum(m.amount) v FROM mfg_wip_moves m JOIN mfg_orders o ON o.id = m.order_id GROUP BY o.branch_id, o.wip_account_id').all()
+        .map((r) => ({ branchId: r.branch_id, accountId: r.a, amount: r.v })) });
     services.ledger.registerIntegrity(() => {
       const D = services.decimal; const problems = [];
       for (const r of db.prepare(`SELECT j.id, j.gl_number FROM mfg_journals j WHERE j.gl_number IS NOT NULL AND (SELECT count(*) FROM mfg_gl_lines l WHERE l.journal_id = j.id)

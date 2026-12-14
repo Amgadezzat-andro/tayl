@@ -144,6 +144,7 @@ function createExecution(services, C, BOM, O) {
       const o = O.orderRow(d.order_id);
       O.assertWorkable(o);
       C.preflight(ctx, o.branch_id, d.doc_date);
+      C.assertInputDate(o, d.doc_date);   // [v1.2.1 FIX-01]
       const lines = docLines(id);
       if (!lines.length) fail(409, 'NO_LINES', 'المستند بلا سطور');
       const st = C.settings();
@@ -196,6 +197,7 @@ function createExecution(services, C, BOM, O) {
         C.wipMove({ orderId: o.id, date: d.doc_date, stageId: d.stage_id ?? (om ? om.stage_id : null), element: 'material', sourceKind: d.kind, sourceId: id,
           amount: sign > 0 ? x.value : C.neg(x.value), qty: sign > 0 ? l.base_qty : C.neg(l.base_qty) });
       });
+      if (sign < 0) C.assertWipNonNegative(o.id, d.doc_date);
       const period = services.fiscal.assertOpen(d.doc_date);
       db.prepare(`UPDATE mfg_material_docs SET status = 'posted', number = ?, series_id = ?, fiscal_year_id = ?, fiscal_period_id = ?, inv_doc_id = ?, total_value = ?, posted_by = ?, posted_at = ${C.stamp} WHERE id = ?`)
         .run(num.number, num.seriesId, num.fiscalYearId, period.id, invId, total, ctx.user.id, id);
@@ -286,6 +288,7 @@ function createExecution(services, C, BOM, O) {
       O.assertWorkable(o);
       const date = C.date(body.entryDate || C.today(), 'entryDate');
       C.preflight(ctx, o.branch_id, date);
+      C.assertInputDate(o, date);   // [v1.2.1 FIX-01]
       let op = null;
       if (v.operationId != null) { op = db.prepare('SELECT * FROM mfg_order_operations WHERE id = ? AND order_id = ?').get(v.operationId, o.id); if (!op) throw field('operationId', 'NOT_FOR_ORDER'); }
       else if (v.stageId != null) op = db.prepare('SELECT * FROM mfg_order_operations WHERE order_id = ? AND stage_id = ? ORDER BY seq LIMIT 1').get(o.id, v.stageId) || null;
@@ -469,6 +472,7 @@ function createExecution(services, C, BOM, O) {
       for (const l of pv.lines) {
         if (D.isZero(l.amount)) continue;
         const o = O.orderRow(l.orderId);
+        C.assertInputDate(o, date);   // [v1.2.1 FIX-01]
         db.prepare('INSERT INTO mfg_allocation_lines (allocation_id, order_id, stage_id, basis_qty, amount) VALUES (?, ?, ?, ?, ?)').run(id, o.id, l.stageId ?? null, l.basisQty, l.amount);
         lines.push(C.line('wip', o.wip_account_id, 'debit', l.amount, occ(o)));
         C.wipMove({ orderId: o.id, date, stageId: l.stageId, element: 'overhead', sourceKind: 'allocation', sourceId: id, amount: l.amount });

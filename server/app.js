@@ -12,6 +12,7 @@ const { registerDecimalSql } = require('./core/decimal/sql');
 const { createPermissionCatalog } = require('./core/permissions');
 const { registerSearchSql } = require('./core/search');
 const { createUsageRegistry } = require('./core/usage');
+const { createBackdateGuard } = require('./core/backdate-guard');
 const { loadLocales } = require('./core/i18n');
 const pkg = require('../package.json');
 
@@ -73,6 +74,7 @@ async function createApp({ config, logger, modules = MODULES }) {
     decimal: createDecimalService(),       // محرك الدقة المركزي؛ تحمّل company-setup سياسته من القاعدة
     permissions: createPermissionCatalog(),
     usage: createUsageRegistry(db),        // [م2] منع حذف/تغيير كود ما هو مستخدم
+    backdate: createBackdateGuard(db),     // [v1.2.1] حارس التاريخ الرجعي الموحد (حسب الأثر المحاسبي)
     i18n: loadLocales(config.publicDir),   // [م2] عناوين التصدير والطباعة باللغتين
     backup: { create: (reason = 'manual') => backup.createBackup(db, { dir: config.backupDir, reason, retention: config.backupRetention, appVersion: pkg.version }) },
   };

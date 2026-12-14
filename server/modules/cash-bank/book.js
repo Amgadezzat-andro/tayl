@@ -117,21 +117,48 @@ function createBook(services) {
    * التحقق من المتاح قبل أي خروج: الرصيد − المبلغ ≥ −حد المكشوف المسموح (0 إن لم يُسمح). التجاوز بصلاحية وسبب فقط، ويُسجَّل.
    * يعيد معلومات التجاوز (للتدقيق) أو null.
    */
-  function assertAvailable(ctx, t, amount, { reason = null, docLabel = null } = {}) {
-    const bal = ledgerBalance(t).fc;
+  /**
+   * [v1.2.1 FIX-04] المتاح في تاريخ: أقل رصيد للحساب (بعملة الخزينة وفرعها، كل المصادر) من التاريخ فصاعدًا — الرصيد حتى نهاية يوم المستند
+   * (حركات نفس اليوم المرحّلة محسوبة) ثم الرصيد بعد كل يوم لاحق. فلا يغطي قبضٌ لاحق صرفًا سابقًا، ولا يجعل صرفٌ رجعي رصيدًا لاحقًا سالبًا.
+   */
+  function availableAt(t, date) {
+    if (!date) return ledgerBalance(t).fc;
+    let bal = ledgerBalance(t, date).fc; let min = bal;
+    for (const r of db.prepare(`SELECT posting_date, dec_sum(debit_fc) d, dec_sum(credit_fc) c FROM gl_entries WHERE account_id = ? AND currency_id = ? AND branch_id = ?
+        AND source_type <> 'carry_forward' AND posting_date > ? GROUP BY posting_date ORDER BY posting_date`).iterate(t.account_id, t.currency_id, t.branch_id, date)) {
+      bal = D.canonical(D.add(bal, D.sub(r.d || '0', r.c || '0')));
+      if (D.lt(bal, min)) min = bal;
+    }
+    return D.canonical(min);
+  }
+  function assertAvailable(ctx, t, amount, { reason = null, docLabel = null, date = null } = {}) {
+    const bal = availableAt(t, date);
     const pr = profile(t.id);
     const floor = pr.allow_overdraft === 1 ? (pr.overdraft_limit == null ? null : D.canonical(D.neg(pr.overdraft_limit))) : '0';
     const after = D.canonical(D.sub(bal, amount));
     if (floor === null || D.gte(after, floor)) return null;
-    if (!ctx.access.can('treasury.override_overdraft')) fail(409, 'INSUFFICIENT_BALANCE', 'المبلغ يتجاوز الرصيد المتاح للخزينة/البنك', { treasury: t.code, available: bal, requested: D.canonical(amount), limit: pr.overdraft_limit });
-    if (!reason || String(reason).trim().length < 3) fail(409, 'OVERDRAFT_REASON_REQUIRED', 'تجاوز الرصيد المتاح يتطلب سببًا', { treasury: t.code, available: bal, requested: D.canonical(amount) });
-    const info = { treasury: t.code, available: bal, requested: D.canonical(amount), after, reason: String(reason).trim(), document: docLabel };
+    const asOf = date ? { asOf: date } : {};
+    if (!ctx.access.can('treasury.override_overdraft')) fail(409, 'INSUFFICIENT_BALANCE', 'المبلغ يتجاوز الرصيد المتاح للخزينة/البنك في تاريخ المستند (والتواريخ اللاحقة)', { treasury: t.code, available: bal, requested: D.canonical(amount), limit: pr.overdraft_limit, ...asOf });
+    if (!reason || String(reason).trim().length < 3) fail(409, 'OVERDRAFT_REASON_REQUIRED', 'تجاوز الرصيد المتاح يتطلب سببًا', { treasury: t.code, available: bal, requested: D.canonical(amount), ...asOf });
+    const info = { treasury: t.code, available: bal, requested: D.canonical(amount), after, reason: String(reason).trim(), document: docLabel, ...asOf };
     audit.fromCtx(ctx, { action: 'treasury.overdraft_overridden', source: 'cash-bank', entityType: 'treasury', entityId: t.id, details: info });
     return info;
   }
 
   // ── الدفتر ──
+  /**
+   * [v1.2.1] حارس التاريخ الرجعي للخزينة (حسب الأثر): حركة دفتر بتاريخ داخل تسوية بنكية معتمدة تغيّر رصيدًا دفتريًا سبقت مطابقته واعتماده
+   * ⇒ تُرفض (أعد فتح التسوية بصلاحية وسبب، أو استخدم تاريخًا لاحقًا). كل حركات الدفتر (السندات، الشيكات، التحويلات، دفعات الموردين،
+   * العكوس) تمر من addMove فلا يتجاوزها مسار. الرصيد التاريخي نفسه تحرسه assertAvailable بالتاريخ.
+   */
+  function assertNotReconciled(treasuryId, date) {
+    services.backdate.assert({ date, allowEqual: false, code: 'TREASURY_RECONCILED_PERIOD',
+      message: 'تاريخ الحركة يقع داخل تسوية بنكية معتمدة لهذا الحساب؛ أعد فتح التسوية أولًا أو استخدم تاريخًا لاحقًا لتاريخها',
+      entity: { treasury: (db.prepare('SELECT code FROM treasuries WHERE id = ?').get(treasuryId) || {}).code },
+      sources: [{ kind: 'approved_reconciliation', sql: "SELECT max(as_of) d FROM trs_recons WHERE treasury_id = ? AND status = 'approved'", params: [treasuryId] }] });
+  }
   function addMove(m) {
+    assertNotReconciled(m.treasuryId, m.date);
     return Number(db.prepare(`INSERT INTO trs_moves (treasury_id, branch_id, move_date, direction, currency_id, amount_fc, amount_base, source_kind, source_id, gl_source_type, gl_source_id, gl_number,
       reference, description, reverses_move_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.treasuryId, m.branchId, m.date, m.direction, m.currencyId, m.amountFc, m.amountBase,
       m.sourceKind, m.sourceId, m.glSourceType || 'treasury', m.glSourceId, m.glNumber, m.reference ?? null, m.description ? String(m.description).slice(0, 300) : null, m.reversesMoveId ?? null).lastInsertRowid);
@@ -156,7 +183,7 @@ function createBook(services) {
   }
 
   return { fail, need, field, base, today, settings, J, once, dec, amt, cur, toBase, rateFor, settingAcc, treasury, profile, preflight, issueNumber,
-    bookBalance, ledgerBalance, assertAvailable, addMove, recordExternal, reverseMoves, assertUnmatched, audit, D, db, DATE_RE };
+    bookBalance, ledgerBalance, availableAt, assertAvailable, assertNotReconciled, addMove, recordExternal, reverseMoves, assertUnmatched, audit, D, db, DATE_RE };
 }
 
 module.exports = { createBook, DATE_RE };

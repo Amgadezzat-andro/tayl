@@ -27,13 +27,13 @@ test('app: أول تشغيل ينشئ القاعدة والجداول بلا ن�
     // المرحلة 5
     'financial-statements/0001_fs_classification', 'inventory/0001_inventory_core', 'inventory/0002_count_post_date' /* م8 */, 'purchasing/0001_purchasing',
     // المرحلة 8
-    'cash-bank/0001_cash_bank',
+    'cash-bank/0001_cash_bank', 'cash-bank/0002_intermediary_account_transfers' /* v1.2.1 */,
     // المرحلة 9
     'fixed-assets/0001_fixed_assets',
     // المرحلة 10
     'sales/0001_sales',
     // المرحلة 11
-    'manufacturing/0001_manufacturing']);
+    'manufacturing/0001_manufacturing', 'manufacturing/0002_ledger_source_treasury_adjustment' /* v1.2.1 */]);
   assert.equal(app.preMigrationBackup, null);
   assert.equal(app.db.prepare("SELECT value FROM app_meta WHERE key='app_id'").get().value, 'TAYL');
   await app.close();

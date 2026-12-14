@@ -50,6 +50,12 @@ module.exports = {
         if (before && 'branchId' in d && d.branchId !== before.branch_id && db.prepare('SELECT 1 FROM cost_centers WHERE parent_id = ? LIMIT 1').get(before.id)) {
           throw new HttpError(409, 'HAS_CHILDREN', 'لا يمكن تغيير فرع مركز له مراكز فرعية');
         }
+        // [v1.2.1 §5] مركز مستخدم في حركات لا يُنقل إلى فرع (وإلا حملت أسطر فروع أخرى التاريخية مركزًا خاصًا بفرع آخر)؛ جعله عامًا (بلا فرع) مسموح
+        if (before && 'branchId' in d && d.branchId != null && d.branchId !== before.branch_id) {
+          const other = db.prepare('SELECT b.code FROM gl_entries g JOIN branches b ON b.id = g.branch_id WHERE g.cost_center_id = ? AND g.branch_id <> ? LIMIT 1').get(before.id, d.branchId);
+          const used = services.usage.usedBy('cost_center', before.id);
+          if (other || used.length) throw new HttpError(409, 'COST_CENTER_BRANCH_LOCKED', 'المركز مستخدم في حركات أو مستندات؛ لا يُنقل إلى فرع آخر (يمكن جعله عامًا لكل الفروع)', { branch: other ? other.code : null, usedBy: used });
+        }
         if ('typeId' in d && d.typeId != null) {
           const t = typeRow(d.typeId);
           if (!t) throw new HttpError(400, 'VALIDATION', 'بيانات غير صالحة', { fields: { typeId: 'NOT_FOUND' } });

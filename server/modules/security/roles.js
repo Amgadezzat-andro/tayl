@@ -34,6 +34,26 @@ function createRoleService({ db, audit, permissions, guard }) {
     for (const p of list) ins.run(id, p);
   }
 
+  /**
+   * [v1.2.1 P2] الدور المشترك: صلاحيات الدور تُمنح لكل مستخدميه، فالمدير المحدود بفروع لا يغيّر صلاحيات دور له مستخدمون خارج نطاقه
+   * (مستخدم لا يراه: في فرع آخر، أو بنطاق «جميع الفروع»، أو مدير عام) — وإلا منح صلاحية لمستخدم لا يملك إدارته.
+   * المدير العام / صاحب نطاق جميع الفروع / users.manage_all يدير الأدوار المشتركة كما كان. المحاولة المرفوضة تُسجَّل في التدقيق
+   * (خارج معاملة التعديل حتى لا تُلغى مع الرفض).
+   */
+  function assertRoleInScope(ctx, id, d) {
+    if (guard.usersGlobal(ctx)) return;
+    const r = row(id);
+    if (!r) return;   // 404 في المعاملة
+    const perms = d.permissions ? [...new Set(d.permissions)].sort() : null;
+    if (!perms || JSON.stringify(perms) === JSON.stringify(permsOf(id))) return;   // تغيير الاسم/الوصف لا يمنح شيئًا
+    const users = db.prepare('SELECT u.* FROM users u JOIN user_roles ur ON ur.user_id = u.id WHERE ur.role_id = ?').all(id);
+    const outside = users.filter((u) => !guard.canSee(ctx, u));
+    if (!outside.length) return;
+    audit.fromCtx(ctx, { action: 'role.update_denied', source: 'security', entityType: 'role', entityId: id,
+      details: { reason: 'ROLE_SHARED_OUT_OF_SCOPE', outsideUsers: outside.length, requested: perms.filter((p) => !permsOf(id).includes(p)) } });
+    throw new HttpError(403, 'ROLE_SHARED_OUT_OF_SCOPE', 'الدور مسند لمستخدمين خارج نطاق فروعك؛ تعديل صلاحياته يؤثر عليهم — يعدّله مدير بنطاق جميع الفروع', { outsideUsers: outside.length });
+  }
+
   return {
     list: () => db.prepare('SELECT * FROM roles ORDER BY name_en').all().map(toApi),
     get(id) { const r = row(id); if (!r) throw new HttpError(404, 'NOT_FOUND', 'الدور غير موجود'); return toApi(r); },
@@ -53,6 +73,7 @@ function createRoleService({ db, audit, permissions, guard }) {
 
     update(ctx, id, body) {
       const d = validateRole(body, { partial: true });
+      assertRoleInScope(ctx, id, d);
       return inTransaction(db, () => {
         const r = row(id);
         if (!r) throw new HttpError(404, 'NOT_FOUND', 'الدور غير موجود');

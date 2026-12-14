@@ -85,7 +85,7 @@ function createCosting(services, C, BOM, O, X) {
   }
 
   /** حساب التكلفة (بلا كتابة): يُستخدم في المعاينة والترحيل نفسه فلا يختلفان. */
-  function compute(o, lines, { isFinal }) {
+  function compute(o, lines, { isFinal, date = null }) {
     const snap = o.bom_snapshot ? JSON.parse(o.bom_snapshot) : null;
     const main = lines.filter((l) => l.kind === 'main');
     const goodMain = C.sumOf(main.filter((l) => l.quality !== 'damaged'), 'qty');
@@ -96,7 +96,7 @@ function createCosting(services, C, BOM, O, X) {
     const ohOps = O.operationsOf(o.id).filter((x) => x.overhead_basis === 'output_qty' && !D.isZero(x.overhead_rate))
       .map((x) => ({ op: x, amount: C.amt(D.mul(goodMain, x.overhead_rate)) })).filter((x) => !D.isZero(x.amount));
     const ohA = C.sumOf(ohOps, 'amount');
-    const wipBefore = C.wipBalance(o.id);
+    const wipBefore = C.wipBalance(o.id, { asOf: date });   // [v1.2.1 FIX-01] الرصيد المتاح في تاريخ الاستلام لا الرصيد الحالي
     const B = C.add(wipBefore, ohA);
     const prior = O.received(o.id);
     const remaining = C.sub(o.qty_planned, prior.processed);
@@ -145,6 +145,7 @@ function createCosting(services, C, BOM, O, X) {
     const o = O.getRow(ctx, v.orderId);
     O.assertWorkable(o);
     const date = C.date(body.receiptDate || C.today(), 'receiptDate');
+    C.assertReceiptDate(o, date);   // [v1.2.1 FIX-01] لا استلام بتاريخ يسبق حركة على الأمر
     if (v.stageId != null && !C.stageRow(v.stageId)) throw field('stageId', 'NOT_FOUND');
     const outputs = O.outputsOf(o.id);
     const lines = v.lines.map((l, i) => C.atLine(i + 1, () => prepareLine(ctx, o, outputs, l)));
@@ -152,8 +153,8 @@ function createCosting(services, C, BOM, O, X) {
   }
   function preview(ctx, body = {}) {
     C.need(ctx, 'mfg_receipts.view');
-    const { o, lines, v } = prepareReceipt(ctx, body);
-    const r = compute(o, lines, { isFinal: v.isFinal });
+    const { o, lines, v, date } = prepareReceipt(ctx, body);
+    const r = compute(o, lines, { isFinal: v.isFinal, date });
     return { orderId: o.id, orderNumber: o.number, ...r.detail, stockValue: r.stock, unitCost: r.unitCost, stdUnitCost: o.std_unit_cost,
       lines: r.lines.map((l) => ({ kind: l.kind, itemId: l.item.id, item: BOM.itemBrief(l.item.id), quality: l.quality, qty: l.qty, value: l.value, unitCost: l.unitCost, warehouseId: l.wh ? l.wh.id : null })) };
   }
@@ -173,7 +174,7 @@ function createCosting(services, C, BOM, O, X) {
         C.need(ctx, 'mfg_receipts.over_receive');
         if (!overReason) fail(409, 'OVER_RECEIPT', 'الكمية المستلمة تتجاوز الكمية المخططة؛ يلزم سبب وصلاحية', { planned: o.qty_planned, received: prior.good, requested: newGood });
       }
-      const r = compute(o, lines, { isFinal: v.isFinal });
+      const r = compute(o, lines, { isFinal: v.isFinal, date });
       // الرأس والسطور (القيم المقصودة) ثم الرقم
       const id = Number(db.prepare(`INSERT INTO mfg_receipts (number, order_id, branch_id, stage_id, receipt_date, is_final, processed_qty, good_qty, damaged_qty, normal_spoilage_qty, abnormal_qty, wip_before,
         applied_overhead, relieved, byproduct_value, joint_cost, abnormal_value, stock_value, unit_cost, std_unit_cost, cost_detail, over_reason, notes, created_by)
@@ -230,6 +231,7 @@ function createCosting(services, C, BOM, O, X) {
       }
       if (!D.isZero(r.abnormalValue) || !D.isZero(r.abnormal)) C.wipMove({ orderId: o.id, date, stageId: v.stageId ?? null, element: 'abnormal', sourceKind: 'receipt', sourceId: id, amount: C.neg(r.abnormalValue), qty: C.neg(r.abnormal) });
       if (!D.isZero(rounding)) C.wipMove({ orderId: o.id, date, stageId: v.stageId ?? null, element: 'variance', sourceKind: 'receipt', sourceId: id, amount: C.neg(rounding) });
+      C.assertWipNonNegative(o.id, date);
       const period = services.fiscal.assertOpen(date);
       db.prepare('UPDATE mfg_receipts SET number = ?, series_id = ?, fiscal_period_id = ?, stock_value = ?, rounding = ?, journal_id = ? WHERE id = ?')
         .run(num.number, num.seriesId, period.id, actual, rounding, j ? j.journalId : null, id);

@@ -224,6 +224,11 @@ function createCustomers(services, C) {
     if (!set.length) return getSettings();
     return inTransaction(db, () => {
       const before = getSettings();
+      // [v1.2.1 §5] حساب البضاعة المسلّمة غير المفوترة: لا تغيير مع تسليمات غير مفوترة أو رصيد عليه (حركات GDNI لا تحفظ الحساب)
+      if ('gdniAccountId' in b) {
+        services.ledger.assertControlSettingChange(ctx, { setting: 'sales.gdni_account_id', from: C.settings().gdni_account_id, to: b.gdniAccountId ?? null, source: 'sales',
+          openValue: db.prepare('SELECT dec_sum(value) v FROM sal_gdni_moves').get().v || '0' });
+      }
       db.prepare(`UPDATE sal_settings SET ${set.join(', ')}, updated_at = ${C.stamp} WHERE id = 1`).run(...params);
       const after = getSettings();
       const changes = {};

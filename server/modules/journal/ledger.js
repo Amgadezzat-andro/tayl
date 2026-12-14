@@ -35,6 +35,76 @@ function createLedger(services, { today = localToday } = {}) {
   const fail = (status, code, message, details) => { throw new HttpError(status, code, message, details); };
   const guards = [];
   const integrityChecks = [];
+  const controls = [];   // [v1.2.1 FIX-07/08] حسابات المراقبة ودفاترها الفرعية
+
+  // ── [v1.2.1 FIX-07/08] سجل حسابات المراقبة ──
+  /**
+   * كل وحدة لها دفتر فرعي تسجّل: { key, label: { ar, en }, accounts(): [accountId], subledger(): [{ branchId, accountId, amount }], allowOpening? }
+   * amount بالعملة الأساسية بإشارة الأستاذ (موجب = مدين). الحساب الواحد قد يخدم أكثر من دفتر (يُجمع ما يخصه من كل دفتر).
+   */
+  function registerControl(c) {
+    if (!c || typeof c.key !== 'string' || typeof c.accounts !== 'function' || typeof c.subledger !== 'function') throw new Error('registerControl: { key, accounts(), subledger() }');
+    if (controls.some((x) => x.key === c.key)) throw new Error(`حساب مراقبة مكرر: ${c.key}`);
+    controls.push(c);
+  }
+  /** خريطة الحساب ← مفاتيح الدفاتر الفرعية التي يراقبها (الإعدادات الحالية). */
+  function controlMap() {
+    const m = new Map();
+    for (const c of controls) for (const a of c.accounts()) if (a != null) { if (!m.has(a)) m.set(a, []); if (!m.get(a).includes(c.key)) m.get(a).push(c.key); }
+    return m;
+  }
+  /**
+   * [v1.2.1 §5] حماية إعداد حساب مراقبة لا يُحفظ حسابه في كل بند من دفتره (GRNI/GDNI): لا تغيير مع رصيد مفتوح في الدفتر أو رصيد على الحساب
+   * القديم في أي فرع — وإلا بقي الرصيد التاريخي على القديم وطابق الدفتر الجديد بفرق. التغيير المسموح يُدقَّق (من/إلى/المستخدم).
+   */
+  function assertControlSettingChange(ctx, { setting, from, to, openValue = '0', source }) {
+    if (from == null || from === to) return;
+    const bal = db.prepare("SELECT b.code branch, dec_sum(g.debit) d, dec_sum(g.credit) c FROM gl_entries g JOIN branches b ON b.id = g.branch_id WHERE g.account_id = ? AND g.source_type <> 'carry_forward' GROUP BY g.branch_id").all(from)
+      .map((r) => ({ branch: r.branch, balance: D.canonical(D.sub(r.d, r.c)) })).filter((r) => !D.isZero(r.balance));
+    if (!D.isZero(openValue) || bal.length) {
+      fail(409, 'SETTING_LOCKED_OPEN_ITEMS', 'لا يمكن تغيير هذا الحساب وعليه رصيد مفتوح في دفتره الفرعي أو في الأستاذ؛ سوِّ البنود المفتوحة أولًا (فوترة/عكس) ثم غيّر الحساب', { setting, openValue: D.canonical(openValue), balances: bal });
+    }
+    const code = (id) => (id ? (db.prepare('SELECT code FROM accounts WHERE id = ?').get(id) || {}).code : null);
+    audit.fromCtx(ctx, { action: 'ledger.control_setting_changed', source: source || 'journal', entityType: 'setting', entityId: setting, details: { setting, from: code(from), to: code(to) } });
+  }
+  /** الدفاتر الفرعية التي يراقبها الحساب (أو [] إن لم يكن حساب مراقبة). */
+  const controlOf = (accountId) => controlMap().get(accountId) || [];
+  /**
+   * مطابقة كل حساب مراقبة مع دفاتره الفرعية بالقيمة — لكل (حساب، فرع) بالعملة الأساسية، كل مصادر الأستاذ عدا الترحيل الافتتاحي للسنة التالية
+   * (carry_forward تكرار للأرصدة). لا تُعتبر الحركات «من مصادر أخرى» سليمة: أي فرق = عدم مطابقة، مع تفصيل الأستاذ حسب المصدر لتحديد سبب الفرق.
+   */
+  function reconcileControls({ branchIds = null } = {}) {
+    const map = controlMap();
+    const ids = [...map.keys()];
+    if (!ids.length) return [];
+    const rows = new Map();
+    const key = (b, a) => `${b}|${a}`;
+    const row = (b, a) => { const k = key(b, a); if (!rows.has(k)) rows.set(k, { branchId: b, accountId: a, controls: map.get(a) || [], gl: '0', subledger: '0', sources: {} }); return rows.get(k); };
+    for (const c of controls) {
+      for (const r of c.subledger()) {
+        if (r.amount == null || D.isZero(r.amount)) { if (r.accountId != null) row(r.branchId, r.accountId); continue; }
+        const x = row(r.branchId, r.accountId);
+        x.subledger = D.canonical(D.add(x.subledger, r.amount));
+        if (!x.controls.includes(c.key)) x.controls.push(c.key);
+      }
+    }
+    const ph = ids.map(() => '?').join(',');
+    for (const r of db.prepare(`SELECT branch_id, account_id, source_type, dec_sum(debit) d, dec_sum(credit) c FROM gl_entries WHERE account_id IN (${ph}) AND source_type <> 'carry_forward'
+        GROUP BY branch_id, account_id, source_type`).all(...ids)) {
+      const x = row(r.branch_id, r.account_id);
+      const v = D.sub(r.d, r.c);
+      x.gl = D.canonical(D.add(x.gl, v));
+      x.sources[r.source_type] = D.canonical(D.add(x.sources[r.source_type] || '0', v));
+    }
+    const base = baseCurrency();
+    const acc = db.prepare('SELECT code, name_ar, name_en FROM accounts WHERE id = ?');
+    const br = db.prepare('SELECT code FROM branches WHERE id = ?');
+    return [...rows.values()].filter((x) => !branchIds || branchIds.includes(x.branchId)).map((x) => {
+      const a = acc.get(x.accountId) || {}; const difference = D.canonical(D.sub(x.gl, x.subledger));
+      return { controls: x.controls, accountId: x.accountId, account: a.code, accountName: { ar: a.name_ar, en: a.name_en }, branchId: x.branchId, branch: (br.get(x.branchId) || {}).code,
+        currency: base.code, gl: x.gl, subledger: x.subledger, difference, sources: x.sources, ok: D.isZero(difference) };
+    }).sort((p, q) => String(p.account).localeCompare(String(q.account)) || String(p.branch).localeCompare(String(q.branch)));
+  }
 
   function baseCurrency() {
     services.currencies.ensureBase();
@@ -90,6 +160,10 @@ function createLedger(services, { today = localToday } = {}) {
     // الحساب: تفصيلي نشط (خدمة دليل الحسابات نفسها)، ويقبل القيد اليدوي/الافتتاحي
     const acc = atLine(l.lineNo, () => services.accounts.assertPostable(l.accountId, ctx));
     if (acc.allow_manual_entry !== 1) fail(409, 'MANUAL_ENTRY_NOT_ALLOWED', 'الحساب حساب مراقبة لا يقبل قيدًا يدويًا', { ...where, account: acc.code });
+    // [v1.2.1 FIX-07] حساب مراقبة لدفتر فرعي (العملاء/الموردين/المخزون/GRNI/WIP/الشيكات...) لا يقبل قيدًا يدويًا ولا افتتاحيًا — أيًّا كان العلم
+    // الاستثناء: دفتر يمثّل رصيده الافتتاحي بمستند بلا قيد (المخزون: مستند افتتاحي بلا حساب مقابل) يقبل القيد الافتتاحي فقط، والمطابقة بالقيمة تكشف أي فرق
+    const ctl = controlOf(l.accountId).filter((k) => !(origin === 'opening' && (controls.find((c) => c.key === k) || {}).allowOpening));
+    if (ctl.length) fail(409, 'CONTROL_ACCOUNT_MANUAL', 'الحساب حساب مراقبة لدفتر فرعي؛ لا يُرحَّل عليه قيد يدوي/افتتاحي — استخدم مستند الوحدة المختصة (فاتورة/سند/مستند مخزني)', { ...where, account: acc.code, controls: ctl });
     // مركز التكلفة: سياسة الحساب، نشط وتفصيلي وضمن النطاق، وفرعه (إن وُجد) = فرع القيد
     if (acc.cost_center_policy === 'required' && l.costCenterId == null) fail(409, 'COST_CENTER_REQUIRED', 'مركز التكلفة إلزامي لهذا الحساب', { ...where, account: acc.code });
     if (acc.cost_center_policy === 'none' && l.costCenterId != null) fail(409, 'COST_CENTER_NOT_ALLOWED', 'هذا الحساب لا يقبل مركز تكلفة', { ...where, account: acc.code });
@@ -272,6 +346,10 @@ function createLedger(services, { today = localToday } = {}) {
       if (r.n !== r.last_value || r.mx !== r.last_value) problems.push({ type: 'NUMBERING_GAP', ...r });
     }
     for (const fn of integrityChecks) problems.push(...fn());
+    // [v1.2.1 FIX-08] مطابقة الدفاتر الفرعية مع حسابات المراقبة بالقيمة (لا بعدد السطور)
+    for (const r of reconcileControls()) {
+      if (!r.ok) problems.push({ type: 'CONTROL_ACCOUNT_MISMATCH', controls: r.controls, account: r.account, branch: r.branch, currency: r.currency, gl: r.gl, subledger: r.subledger, difference: r.difference, sources: r.sources });
+    }
     return { ok: problems.length === 0, problems };
   }
 
@@ -281,6 +359,7 @@ function createLedger(services, { today = localToday } = {}) {
     /** المسودة: نفس حراس الترحيل على الفرع والتاريخ (مثل: السنة مُقفلة لهذا الفرع) فلا تُنشأ مسودة لا يمكن ترحيلها. */
     assertDraftable: (ctx, branchId, date) => { for (const g of guards) g(ctx, { origin: 'manual', branchId, date }); },
     registerIntegrity: (fn) => integrityChecks.push(fn),
+    registerControl, controlOf, controlMap, reconcileControls, assertControlSettingChange,
   };
 }
 

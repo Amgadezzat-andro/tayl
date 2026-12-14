@@ -79,6 +79,16 @@ module.exports = {
     services.usage.register('sal_tax_code', 'sales', used('SELECT 1 FROM sal_order_lines WHERE tax_code_id = ? UNION ALL SELECT 1 FROM sal_invoice_lines WHERE tax_code_id = ? UNION ALL SELECT 1 FROM sal_quotation_lines WHERE tax_code_id = ? UNION ALL SELECT 1 FROM sal_customers WHERE tax_code_id = ? LIMIT 1'));
     services.fiscal.registerPeriodActivity('sales', (d, periodId) => d.prepare('SELECT count(*) c FROM sal_journals WHERE fiscal_period_id = ?').get(periodId).c
       + d.prepare("SELECT count(*) c FROM sal_deliveries WHERE fiscal_period_id = ? AND status <> 'draft'").get(periodId).c);
+    // [v1.2.1 FIX-07/08] حسابات مراقبة المبيعات: العملاء (لكل حساب وفرع) والبضاعة المسلّمة غير المفوترة (حساب الإعداد الحالي)
+    services.ledger.registerControl({ key: 'customers', label: { ar: 'العملاء', en: 'Customers' },
+      accounts: () => [...new Set([...C.arControlAccounts(), ...db.prepare('SELECT DISTINCT account_id a FROM sal_ar_entries').all().map((r) => r.a)])],
+      subledger: () => db.prepare('SELECT branch_id, account_id, dec_sum(debit) d, dec_sum(credit) c FROM sal_ar_entries GROUP BY branch_id, account_id').all()
+        .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })) });
+    services.ledger.registerControl({ key: 'gdni', label: { ar: 'بضاعة مسلّمة غير مفوترة', en: 'Goods delivered not invoiced' },
+      accounts: () => [C.settings().gdni_account_id].filter(Boolean),
+      subledger: () => { const a = C.settings().gdni_account_id; if (!a) return [];
+        return db.prepare('SELECT d.branch_id, dec_sum(m.value) v FROM sal_gdni_moves m JOIN sal_delivery_lines dl ON dl.id = m.delivery_line_id JOIN sal_deliveries d ON d.id = dl.delivery_id GROUP BY d.branch_id').all()
+          .map((r) => ({ branchId: r.branch_id, accountId: a, amount: r.v })); } });
     // فحص سلامة الأستاذ يشمل المبيعات: كل قيد مبيعات بسطوره في الأستاذ، وحساب العميل لكل فاتورة = مبلغها الأساسي، ولا بواقي في البضاعة المسلّمة غير المفوترة
     services.ledger.registerIntegrity(() => {
       const D = services.decimal; const problems = [];

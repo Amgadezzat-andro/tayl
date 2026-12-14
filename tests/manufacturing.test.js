@@ -235,7 +235,7 @@ test('م11 — 5. الدفعات وFEFO والصلاحية: التخصيص ال�
   const s = await startReady(); t.after(s.stop);
   const seed = await seedMfg(s); const a = s.admin;
   const M = seed.I.milk.id;
-  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-01', counterAccountId: seed.A.grni.id, lines: [
+  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-01', counterAccountId: seed.A.opening.id, lines: [
     { itemId: M, qty: '10', unitCost: '50', batchNo: 'B-LATE', expiryDate: '2027-06-30' }, { itemId: M, qty: '10', unitCost: '40', batchNo: 'B-EARLY', expiryDate: '2027-01-31' }] });
   ok(await a.post(`${B}/products`, { itemId: M, mfgRole: 'raw_material' }));
   const bom = ok(await a.post(`${B}/boms`, { productItemId: seed.I.syrup.id, validFrom: '2026-11-02', outputQty: '1', lines: [{ itemId: M, qty: '1' }] }));
@@ -248,7 +248,7 @@ test('م11 — 5. الدفعات وFEFO والصلاحية: التخصيص ال�
   const mv = s.app.db.prepare("SELECT b.batch_no, m.qty FROM inv_moves m JOIN inv_batches b ON b.id = m.batch_id WHERE m.doc_id = ? ORDER BY m.id").all(r.document.inventoryDoc.id);
   assert.deepEqual(mv.map((x) => [x.batch_no, x.qty]), [['B-EARLY', '10'], ['B-LATE', '5']]);
   // دفعة محددة تخالف FEFO: مرفوضة دون تجاوز، ومقبولة بتجاوز + سبب
-  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-03', counterAccountId: seed.A.grni.id, lines: [{ itemId: M, qty: '5', unitCost: '45', batchNo: 'B-MID', expiryDate: '2027-03-31' }] });
+  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-03', counterAccountId: seed.A.opening.id, lines: [{ itemId: M, qty: '5', unitCost: '45', batchNo: 'B-MID', expiryDate: '2027-03-31' }] });
   const late = s.app.db.prepare("SELECT id FROM inv_batches WHERE batch_no = 'B-LATE'").get().id;
   ok(await a.put(`${B}/settings`, { overIssuePct: '100' }));
   const d = ok(await a.post(`${B}/materials`, { orderId: o.id, docDate: '2026-11-03', lines: [{ itemId: M, qty: '2', batchId: late }] }));
@@ -425,7 +425,7 @@ test('م11 — 9. الانحرافات: فصل السعر عن الكمية، ا
   assert.deepEqual([row.std, row.actual, row.diff, row.pct], ['900', '1100', '200', '22.22222222']);
   // انحراف السعر: صرف بسعر مختلف عن معياري اللقطة (إضافة مخزون بتكلفة أعلى بعد الاعتماد)
   const o = await approvedOrder(s, seed, { productItemId: seed.I.syrup.id, qtyRequired: '10', outputWarehouseId: seed.W.raw.id });
-  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-07', counterAccountId: seed.A.grni.id, lines: [{ itemId: seed.I.sugar.id, qty: '949', unitCost: '12' }] });   // (949×10 + 949×12) ÷ 1898 = 11
+  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-11-07', counterAccountId: seed.A.opening.id, lines: [{ itemId: seed.I.sugar.id, qty: '949', unitCost: '12' }] });   // (949×10 + 949×12) ÷ 1898 = 11
   const iss = await postMaterial(s, { orderId: o.id, docDate: '2026-11-07', lines: [{ orderMaterialId: o.materials[0].id, qty: '10' }] });
   assert.equal(iss.value, '110');   // المتوسط الجديد 11
   ok(await time(s, o, o.operations[0], { laborHours: '1', laborRate: '60', rateReason: 'وردية إضافية', entryDate: '2026-11-07' }));
@@ -468,7 +468,9 @@ test('م11 — 10. الإقفال واعتماد التكلفة وإعادة ا�
   // إعادة الفتح تعكس قيد الإقفال وتعيد الرصيد
   const ro = ok(await a.post(`${B}/orders/${o.id}/reopen`, { reason: 'استكمال الإنتاج', idempotencyKey: key() }));
   assert.equal(ro.document.status, 'partial'); assert.equal(wip(s, o.id), '102'); assert.equal(gl(s, seed.MA.variance.id), '0');
-  ok(await receipt(s, { orderId: o.id, receiptDate: '2026-11-05', isFinal: true, lines: [{ qty: '10' }] }));
+  // [v1.2.1 FIX-01] إعادة الفتح أعادت رصيد WIP بتاريخها (اليوم)؛ الاستلام لا يسبقه (كان 11-05 ⇒ WIP سالب تاريخيًا بين 11-05 و11-30)
+  assert.equal(E(await receipt(s, { orderId: o.id, receiptDate: '2026-11-05', isFinal: true, lines: [{ qty: '10' }] })), 'MFG_BACKDATED_RECEIPT');
+  ok(await receipt(s, { orderId: o.id, receiptDate: '2026-11-30', isFinal: true, lines: [{ qty: '10' }] }));
   const c2 = ok(await a.post(`${B}/orders/${o.id}/close`, { idempotencyKey: key() }));
   assert.equal(c2.variance, '0'); assert.equal(c2.glNumber, null);
   // الإلغاء بعد حركات معكوسة كلها ⇒ «معكوس»

@@ -501,7 +501,8 @@ function createReports(services, C, M) {
     const out = [...rows.values()].map((x) => ({ ...x, glTotal: add(x.gl, x.glOther), difference: D.canonical(D.sub(x.gl, x.subledger)), status: !D.eq(x.gl, x.subledger) ? 'difference' : D.isZero(x.glOther) ? 'ok' : 'other_sources' }))
       .sort((a, b) => a.branch.localeCompare(b.branch) || a.account.localeCompare(b.account));
     return { columns: [col('branch'), col('account'), col('accountName'), col('role', 'text', { i18n: 'sal.role.' }), col('subledger', 'amount'), col('gl', 'amount'), col('difference', 'amount'), col('glOther', 'amount'),
-      col('glTotal', 'amount'), col('status', 'text', { i18n: 'sal.recon.' })], rows: out, totals: {}, meta: { asOf }, reconciled: out.every((x) => x.status !== 'difference'), otherSources: out.some((x) => x.status === 'other_sources') };
+      col('glTotal', 'amount'), col('status', 'text', { i18n: 'sal.recon.' })], rows: out, totals: {}, meta: { asOf }, reconciled: out.every((x) => x.status === 'ok'),   // [v1.2.1 FIX-08] قيود من مصادر أخرى على حساب المراقبة = غير مطابق (لا تُعتبر سليمة تلقائيًا)
+      otherSources: out.some((x) => x.status === 'other_sources') };
   }
 
   const REPORTS = {

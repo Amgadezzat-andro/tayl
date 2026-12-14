@@ -146,7 +146,7 @@ function createPayments(services, C, I) {
         if (!t.account_id) fail(409, 'TREASURY_ACCOUNT_MISSING', 'الخزينة غير مرتبطة بحساب محاسبي', { treasury: t.code });
         C.preflight(ctx, p.branch_id, p.pay_date);
         // المرحلة 8: الصرف يمر بمحرك الخزينة — التحقق من المتاح/السحب على المكشوف (تجاوز بصلاحية وسبب)
-        if (services.cashBank) services.cashBank.assertAvailable(ctx, t, p.amount, { reason: body.overdraftReason, docLabel: `pur_payment:${id}` });
+        if (services.cashBank) services.cashBank.assertAvailable(ctx, t, p.amount, { reason: body.overdraftReason, docLabel: `pur_payment:${id}`, date: p.pay_date });
         if (p.reference) {
           const dup = db.prepare("SELECT number FROM pur_payments WHERE treasury_id = ? AND status = 'posted' AND upper(trim(reference)) = upper(trim(?)) AND id <> ?").get(p.treasury_id, p.reference, id);
           if (dup) fail(409, 'DUPLICATE_PAYMENT_REFERENCE', 'مرجع السند (رقم الشيك/التحويل) مستخدم من قبل على نفس الخزينة', { existing: dup.number });

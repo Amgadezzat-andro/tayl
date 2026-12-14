@@ -35,7 +35,11 @@ try {
 }
 
 const testsDir = path.join(ROOT, 'tests');
-let files = fs.readdirSync(testsDir).filter((f) => f.endsWith('.test.js')).sort();
+// tests/*.test.js + اختبارات الانحدار المنظمة حسب الإصدار (tests/regression/<version>/*.test.js) [v1.2.1]
+const regDir = path.join(testsDir, 'regression');
+const regression = fs.existsSync(regDir) ? fs.readdirSync(regDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()
+  .flatMap((v) => fs.readdirSync(path.join(regDir, v)).filter((f) => f.endsWith('.test.js')).sort().map((f) => path.join('regression', v, f))) : [];
+let files = [...fs.readdirSync(testsDir).filter((f) => f.endsWith('.test.js')).sort(), ...regression];
 if (only.length) files = files.filter((f) => only.some((o) => f.includes(o)));
 if (!files.length) { fail('No test files found in tests/.'); return; }
 

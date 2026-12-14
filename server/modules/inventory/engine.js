@@ -31,6 +31,7 @@ const INBOUND = ['opening', 'receipt', 'adjust_in', 'return', 'transfer_in'];
 const OUTBOUND = ['issue', 'adjust_out', 'transfer_out'];
 const RESTRICTED_OUT = ['issue', 'transfer_out'];   // الجودة/الصلاحية/FEFO/الحجوزات تُطبَّق على الصرف والإرسال
 const COSTED_IN = ['opening', 'receipt'];           // تكلفة وحدة إلزامية
+const AVG_REVERSIBLE = ['opening', 'receipt', 'adjust_in', 'return'];   // [v1.2.1 FIX-02] إضافات يُعكس خروجها بالمتوسط بعد صرف لاحق
 const KEY_RE = /^[A-Za-z0-9_.:-]{8,100}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -662,7 +663,17 @@ function createInventoryEngine(services, { masters, whAccess }) {
     Object.assign(doc, { number: num.number, status: 'posted', ...extra });
     return num.number;
   }
+  /**
+   * [v1.2.1 FIX-07] المستند المخزني اليدوي (من شاشة المخزون) لا يقابل حساب مراقبة لدفتر فرعي آخر (GRNI/الموردين/العملاء/WIP/الشيكات...)
+   * — وإلا نشأ رصيد في حساب المراقبة بلا حركة في دفتره. مستندات الوحدات (المشتريات/المبيعات/التصنيع) تمر بمساراتها المعتمدة.
+   */
+  function assertCounterNotControl(doc) {
+    if (doc.source_module !== 'inventory' || !doc.counter_account_id) return;
+    const ctl = services.ledger.controlOf(doc.counter_account_id);
+    if (ctl.length) fail(409, 'CONTROL_ACCOUNT_NOT_ALLOWED', 'الحساب المقابل حساب مراقبة لدفتر فرعي؛ لا يُستخدم في مستند مخزني يدوي — استخدم مستند الوحدة المختصة (استلام مشتريات/صرف إنتاج...)', { controls: ctl });
+  }
   function preflight(ctx, doc) {
+    if (doc.doc_type !== 'reversal') assertCounterNotControl(doc);
     if (doc.doc_date > today()) fail(409, 'FUTURE_DATE', 'تاريخ المستند بعد اليوم', { date: doc.doc_date });
     services.fiscal.assertOpen(doc.doc_date);
     services.ledger.assertDraftable(ctx, doc.branch_id, doc.doc_date);
@@ -852,15 +863,34 @@ function createInventoryEngine(services, { masters, whAccess }) {
       // الحركات: مرآة كل حركة أصلية بالترتيب العكسي، بنفس الكمية والقيمة
       const st = makeState();
       const moves = [];
+      const costVariance = [];   // [v1.2.1 FIX-02] فروق الخروج بالمتوسط عن القيمة الأصلية
+      // إعادة التقييم (adjust_in بزوج خروج/دخول) تُعكس مرآةً دقيقة بالترتيب كما كانت؛ المتوسط لإضافات المخزون الحقيقية فقط
+      const avgReversible = AVG_REVERSIBLE.includes(o.doc_type) && !db.prepare("SELECT 1 FROM inv_moves WHERE doc_id = ? AND direction = 'out' LIMIT 1").get(o.id);
       for (const m of db.prepare('SELECT * FROM inv_moves WHERE doc_id = ? ORDER BY id DESC').all(o.id)) {
         const item = itemRow(m.item_id);
         if (frozenBy(m.warehouse_id, m.item_id, null)) fail(409, 'COUNT_IN_PROGRESS', 'جرد مجمّد على المخزن لهذا الصنف', { item: item.code });
         const p = st.pool(m.item_id, m.warehouse_id, m.batch_id);
         if (p.lastDate && date < p.lastDate) fail(409, 'BACKDATED_MOVEMENT', 'لا ترحيل بتاريخ أقدم من آخر حركة على الصنف في هذا المخزن', { item: item.code, lastMovementDate: p.lastDate, date });
         const dir = m.direction === 'in' ? 'out' : 'in';
+        let outValue = m.value;   // [v1.2.1 FIX-02] قيمة الخروج الفعلية لعكس إضافة
         if (dir === 'out') {
           const b = st.bal(m.item_id, m.warehouse_id, m.location_id, m.batch_id);
           if (D.lt(b.qty, m.qty)) fail(409, 'INSUFFICIENT_STOCK', 'لا يكفي الرصيد لعكس الإضافة (صُرف جزء منها)؛ اعكس الصرف أولًا', { item: item.code, available: b.qty, requested: m.qty });
+          // [v1.2.1 FIX-02] بعد حركات لاحقة فعّالة على المجمع تغيّر المتوسط المرجح: تخرج الكمية بالمتوسط الحالي (كالصرف) فلا تبقى كمية بقيمة
+          // غير متسقة، ويُسوّى الفرق عن القيمة الأصلية إلى حساب فروق المخزون (المقابل يُعكس بقيمته الأصلية كما هو).
+          // التنفيذ: زوج إعادة تقييم على المجمع نفسه قبل المرآة (خروج q بالمتوسط ثم دخول q بالقيمة الأصلية — كإعادة التقييم)، ثم المرآة
+          // الدقيقة (يحفظها قيد القاعدة)؛ فالأثر الصافي = خروج q بالمتوسط.
+          if (avgReversible && laterEffectiveMoves(m, o.id) && D.gt(p.qty, '0')) outValue = D.eq(m.qty, p.qty) ? p.value : amt(D.div(D.mul(p.value, m.qty), p.qty));
+          const variance = D.canonical(D.sub(m.value, outValue));
+          if (!D.isZero(variance)) {
+            const pair = { line: { id: lineMap.get(m.line_id) }, pool: p, whId: m.warehouse_id, branchId: m.branch_id, locId: m.location_id, batchId: m.batch_id, qty: m.qty,
+              invAcc: m.inventory_account_id, glOn: m.posts_gl === 1, item, qualityStatus: m.quality_status };
+            const v0 = p.value;
+            moves.push({ ...pair, direction: 'out', value: outValue, unitCost: ucost(outValue, m.qty), poolQtyAfter: D.canonical(D.sub(p.qty, m.qty)), poolValueAfter: D.canonical(D.sub(v0, outValue)) });
+            p.value = D.canonical(D.add(D.sub(v0, outValue), m.value));
+            moves.push({ ...pair, direction: 'in', value: m.value, unitCost: m.unit_cost, poolQtyAfter: p.qty, poolValueAfter: p.value });
+            if (m.posts_gl === 1) costVariance.push({ item, invAcc: m.inventory_account_id, variance });
+          }
           b.qty = D.canonical(D.sub(b.qty, m.qty));
           p.qty = D.canonical(D.sub(p.qty, m.qty)); p.value = D.canonical(D.sub(p.value, m.value));
         } else {
@@ -896,14 +926,52 @@ function createInventoryEngine(services, { masters, whAccess }) {
       }
       if (o.doc_type === 'transfer_out') db.prepare("UPDATE inv_transfers SET status = 'cancelled' WHERE id = ?").run(transfer.id);
       if (o.doc_type === 'transfer_in') unreceive(o);
-      const glLines = db.prepare('SELECT * FROM inv_gl_lines WHERE doc_id = ? ORDER BY line_no').all(o.id)
+      let glLines = db.prepare('SELECT * FROM inv_gl_lines WHERE doc_id = ? ORDER BY line_no').all(o.id)
         .map((g) => ({ role: g.role, accountId: g.account_id, costCenterId: g.cost_center_id, debit: g.credit, credit: g.debit }));
+      if (costVariance.length) glLines = withCostVariance(glLines, costVariance, o);
       const glNumber = postGl(ctx, rdoc, glLines, `عكس مستند مخزني ${o.number}`);
       audit.fromCtx(ctx, { action: 'inventory.document_reversed', source: 'inventory', entityType: 'inv_document', entityId: o.id, details: { original: o.number, reversal: number, reason: d.reason, date, glNumber } });
       const result = { id: rid, number, glNumber, reverses: o.number };
       remember(ctx, body.idempotencyKey, 'reverse', result);
       return result;
     });
+  }
+  /**
+   * [v1.2.1 FIX-02] هل خرج من مجمع الحركة شيء لاحقًا بالمتوسط المرجح (صرف/تحويل/تسوية/إعادة تقييم) من مستندات أخرى؟ فقط الخروج
+   * يستهلك المتوسط المخلوط؛ الإضافات اللاحقة وحدها لا تغيّر صحة المرآة الدقيقة. يُستبعد خروج عُكس بعده والحركة العاكسة لحركة لاحقة
+   * (زوج يلغي بعضه)، فإن لم يبقَ شيء فالمرآة الدقيقة = الأثر الرجعي الصحيح.
+   */
+  function laterEffectiveMoves(m, docId) {
+    return !!db.prepare(`SELECT 1 FROM inv_moves x WHERE x.item_id = ? AND x.warehouse_id = ? AND x.batch_id IS ? AND x.id > ? AND x.doc_id <> ? AND x.direction = 'out'
+      AND NOT (x.reverses_move_id IS NOT NULL AND x.reverses_move_id > ?) AND NOT EXISTS (SELECT 1 FROM inv_moves r WHERE r.reverses_move_id = x.id) LIMIT 1`)
+      .get(m.item_id, m.warehouse_id, m.batch_id, m.id, docId, m.id);
+  }
+  /** يضيف فروق العكس بالمتوسط: المخزون يُخفَّض بقيمة الخروج الفعلية، والفرق على حساب فروق المخزون (بمركز تكلفة المستند الأصلي). */
+  function withCostVariance(lines, items, o) {
+    const out = lines.map((l) => ({ ...l }));
+    const policy = (acc) => (db.prepare('SELECT cost_center_policy p FROM accounts WHERE id = ?').get(acc) || {}).p;
+    const ccOf = (acc, fallback) => { const p = policy(acc); if (p === 'none') return null; const m = lines.find((l) => l.accountId === acc && l.costCenterId != null); return m ? m.costCenterId : (fallback ?? null); };
+    for (const x of items) {
+      const adj = masters.accountFor(x.item, 'adjustment');
+      if (!adj) fail(409, 'ACCOUNTING_SETTINGS_MISSING', 'إعدادات الربط المحاسبي ناقصة لهذه الحركة', { item: x.item.code, role: 'adjustment' });
+      const pos = D.gt(x.variance, '0'); const a = D.canonical(D.abs(x.variance));
+      // مراكز التكلفة حسب سياسة الحساب: مركز سطر المخزون الأصلي (إن وُجد) ثم مركز المستند الأصلي
+      const invCc = ccOf(x.invAcc, policy(x.invAcc) === 'required' ? o.cost_center_id : null);
+      out.push({ role: 'inventory', accountId: x.invAcc, costCenterId: invCc, debit: pos ? a : '0', credit: pos ? '0' : a });
+      const adjCc = policy(adj) === 'none' ? null : (o.cost_center_id ?? lines.map((l) => l.costCenterId).find((c) => c != null) ?? null);
+      if (policy(adj) === 'required' && adjCc == null) fail(409, 'COST_CENTER_REQUIRED', 'مركز التكلفة إلزامي لحساب فروق المخزون؛ حدد مركزًا للمستند الأصلي', { item: x.item.code });
+      out.push({ role: 'variance', accountId: adj, costCenterId: adjCc, debit: pos ? '0' : a, credit: pos ? a : '0' });
+    }
+    // صافي لكل (حساب، مركز تكلفة) بنفس ترتيب الظهور
+    const by = new Map();
+    for (const l of out) {
+      const k = `${l.accountId}|${l.costCenterId || 0}`;
+      const cur = by.get(k) || { role: l.role, accountId: l.accountId, costCenterId: l.costCenterId, net: '0' };
+      cur.net = D.canonical(D.add(cur.net, D.sub(l.debit, l.credit)));
+      by.set(k, cur);
+    }
+    return [...by.values()].filter((x) => !D.isZero(x.net))
+      .map((x) => ({ role: x.role, accountId: x.accountId, costCenterId: x.costCenterId, debit: D.gt(x.net, '0') ? x.net : '0', credit: D.isNegative(x.net) ? D.canonical(D.neg(x.net)) : '0' }));
   }
   function unreceive(o) {
     for (const l of linesOf(o.id)) {

@@ -453,6 +453,12 @@ module.exports = {
       if (!ctx.access.allBranches) throw new HttpError(403, 'BRANCH_SCOPE_EXCEEDED', 'فحص السلامة يتطلب نطاق جميع الفروع');
       return ledger.integrity();
     });
+    // [v1.2.1 FIX-08] مطابقة حسابات المراقبة مع الدفاتر الفرعية بالقيمة: لكل (حساب، فرع) قيمة الأستاذ والدفتر والفرق ومصادر الأستاذ
+    // المستخدم المحدود بفروع يرى صفوف فروعه فقط
+    router.get('/api/ledger/control-reconciliation', { permission: 'ledger.view' }, (ctx) => {
+      const rows = ledger.reconcileControls(ctx.access.allBranches ? {} : { branchIds: ctx.access.branchIds() });
+      return { baseCurrency: ledger.baseCurrency().code, ok: rows.every((r) => r.ok), rows, differences: rows.filter((r) => !r.ok).length };
+    });
     // سند القيد للطباعة: صلاحية journal.print في الخادم
     router.get('/api/journal/:id/print', P('print'), (ctx) => entryApi(visibleEntry(ctx, idParam(ctx.params.id))));
     // P9 + معلومات للواجهة: تحذيرات السنوات المنتهية غير المقفلة، وأول سنة (للقيد الافتتاحي)

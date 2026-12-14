@@ -331,7 +331,8 @@ function createReports(services, C, M) {
       .sort((a, b) => a.branch.localeCompare(b.branch) || a.account.localeCompare(b.account));
     return { columns: [col('branch'), col('account'), col('accountName'), col('role', 'text', { i18n: 'pur.role.' }), col('subledger', 'amount'), col('gl', 'amount'), col('difference', 'amount'),
       col('glOther', 'amount'), col('glTotal', 'amount'), col('status', 'text', { i18n: 'pur.recon.' })],
-      rows: out, totals: {}, meta: { asOf }, reconciled: out.every((x) => x.status !== 'difference'), otherSources: out.some((x) => x.status === 'other_sources') };
+      rows: out, totals: {}, meta: { asOf }, reconciled: out.every((x) => x.status === 'ok'),   // [v1.2.1 FIX-08] قيود من مصادر أخرى على حساب المراقبة = غير مطابق (لا تُعتبر سليمة تلقائيًا)
+      otherSources: out.some((x) => x.status === 'other_sources') };
   }
 
   const REPORTS = {

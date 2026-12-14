@@ -27,7 +27,7 @@ test('http: health و info و modules', async (t) => {
   assert.equal(info.name, 'TAYL');
   assert.equal(info.support, '01123401333');
   assert.equal(info.tagline, 'STRATEGIC ACCOUNTING | FINANCE | COST SOLUTIONS');
-  assert.equal(info.migrations.length, 26);   // م1: 3 + م2: 7 + 0.3.1: 1 + م3: 6 + م4: 1 + م5: 1 + م6: 1 + م7: 1 + م8: 2 + م9: 1 + م10: 1 + م11: 1
+  assert.equal(info.migrations.length, 28);   // م1: 3 + م2: 7 + 0.3.1: 1 + م3: 6 + م4: 1 + م5: 1 + م6: 1 + م7: 1 + م8: 2 + م9: 1 + م10: 1 + م11: 1 + v1.2.1: 2
   const mods = await (await fetch(s.base + '/api/system/modules')).json();
   assert.equal(mods.roadmap.length, 27);       // م2 أضافت: العملات، شروط السداد، وحدات القياس؛ م4: الإقفال السنوي؛ م5: القوائم المالية
   assert.deepEqual(mods.roadmap.filter((r) => r.status === 'active').map((r) => r.id).sort(),

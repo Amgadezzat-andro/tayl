@@ -275,6 +275,12 @@ function createSuppliers(services, C) {
     if (!set.length) return getSettings();
     return inTransaction(db, () => {
       const before = getSettings();
+      // [v1.2.1 §5] حساب المستلم غير المفوتر: لا تغيير مع بنود مستلمة غير مفوترة أو رصيد عليه (حركات GRNI لا تحفظ الحساب)
+      if ('grniAccountId' in b) {
+        const cur = C.settings().grni_account_id;
+        services.ledger.assertControlSettingChange(ctx, { setting: 'purchasing.grni_account_id', from: cur, to: b.grniAccountId ?? null, source: 'purchasing',
+          openValue: db.prepare('SELECT dec_sum(value) v FROM pur_grni_moves').get().v || '0' });
+      }
       db.prepare(`UPDATE pur_settings SET ${set.join(', ')}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = 1`).run(...params);
       const after = getSettings();
       const changes = {};

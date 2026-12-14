@@ -173,7 +173,7 @@ function createVouchers(services, B) {
       if (v.method === 'cheque' && kind === 'payment' && db.prepare("SELECT 1 FROM trs_cheques WHERE treasury_id = ? AND direction = 'out' AND upper(trim(cheque_no)) = upper(trim(?)) AND status <> 'cancelled'").get(t.id, v.cheque_no)) {
         fail(409, 'DUPLICATE_CHEQUE', 'رقم الشيك مستخدم من قبل على نفس الحساب البنكي');
       }
-      const overdraft = kind === 'payment' && v.method !== 'cheque' ? B.assertAvailable(ctx, t, v.amount, { reason: v.override_reason, docLabel: `voucher ${id}` }) : null;
+      const overdraft = kind === 'payment' && v.method !== 'cheque' ? B.assertAvailable(ctx, t, v.amount, { reason: v.override_reason, docLabel: `voucher ${id}`, date: v.voucher_date }) : null;
       const num = B.issueNumber(ctx, kind === 'receipt' ? 'trs_receipt' : 'trs_payment', v.branch_id, v.voucher_date, id);
       const baseAmt = B.toBase(v.amount, v.rate);
       const counter = v.unallocated ? B.settingAcc('unallocated_account_id', 'unallocated') : v.counter_account_id;
@@ -216,7 +216,7 @@ function createVouchers(services, B) {
       if (date < v.voucher_date) fail(409, 'REVERSAL_DATE', 'تاريخ العكس لا يسبق تاريخ السند');
       B.preflight(ctx, v.branch_id, date, { reason: body.periodReason || d.reason, docLabel: v.number });
       const t = db.prepare('SELECT * FROM treasuries WHERE id = ?').get(v.treasury_id);
-      if (kind === 'receipt' && !ch) B.assertAvailable(ctx, t, v.amount, { reason: body.overrideReason, docLabel: v.number });
+      if (kind === 'receipt' && !ch) B.assertAvailable(ctx, t, v.amount, { reason: body.overrideReason, docLabel: v.number, date });
       const j = B.J.reverseJournal(ctx, v.journal_id, { date, description: `عكس ${v.number}` });
       B.reverseMoves(kind, id, { date, glSourceId: j.journalId, glNumber: j.glNumber });
       if (ch) {
@@ -290,7 +290,7 @@ function createVouchers(services, B) {
           lines = [B.J.fcLine('treasury', t.account_id, doc, c.amount, c.base_amount), B.J.fcLine('cheques_in', B.settingAcc('cheques_in_account_id', 'cheques_in'), doc, neg(c.amount), neg(c.base_amount))];
           move = { direction: 'in', kind: 'cheque_collect' };
         } else if (action === 'clear') {
-          B.assertAvailable(ctx, t, c.amount, { reason: d.overrideReason, docLabel: `cheque ${c.cheque_no}` });
+          B.assertAvailable(ctx, t, c.amount, { reason: d.overrideReason, docLabel: `cheque ${c.cheque_no}`, date });
           lines = [B.J.fcLine('cheques_out', B.settingAcc('cheques_out_account_id', 'cheques_out'), doc, c.amount, c.base_amount), B.J.fcLine('treasury', t.account_id, doc, neg(c.amount), neg(c.base_amount))];
           move = { direction: 'out', kind: 'cheque_clear' };
         } else if (action === 'reject') {   // قبل التحصيل: عكس أثر السند (المقابل مدين، شيكات تحت التحصيل دائن)

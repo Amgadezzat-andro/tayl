@@ -71,6 +71,7 @@ function createInvoices(services, C, P, S) {
       if (out.receiptLineId != null) {
         rl = rlRow(out.receiptLineId);
         if (!rl || rl.receipt_status !== 'posted') throw bad('receiptLineId', 'NOT_A_POSTED_RECEIPT');
+        if (inv.branch_id != null && rl.receipt_branch !== inv.branch_id) throw bad('receiptLineId', 'OTHER_BRANCH');   // [v1.2.1 FIX-06]
         if (kind === 'item' || kind === 'price') {
           if (rl.supplier_id !== inv.supplier_id) throw bad('receiptLineId', 'OTHER_SUPPLIER');
           if (rl.line_kind !== 'item') throw bad('receiptLineId', 'SERVICE_RECEIPT_LINE');
@@ -123,6 +124,8 @@ function createInvoices(services, C, P, S) {
           const t = rlRow(y.receiptLineId);
           if (!t || t.receipt_status !== 'posted' || t.line_kind !== 'item') throw bad('allocations', 'NOT_A_POSTED_ITEM_RECEIPT_LINE', { allocation: k + 1 });
           if (!ctx.access.branchAllowed(t.receipt_branch)) throw bad('allocations', 'NOT_FOUND', { allocation: k + 1 });
+          // [v1.2.1 FIX-06] تكلفة الشحن تُحمَّل على استلامات فرع الفاتورة فقط (لا GRNI موجب في فرع وسالب في آخر)
+          if (inv.branch_id != null && t.receipt_branch !== inv.branch_id) throw bad('allocations', 'OTHER_BRANCH', { allocation: k + 1 });
           return { receiptLineId: t.id, rl: t, manual: x.lcBasis === 'manual' ? C.dec(a.amount, 'amount', 'allocations.amount') : null };
         });
         if (new Set(out.allocations.map((a) => a.receiptLineId)).size !== out.allocations.length) throw bad('allocations', 'DUPLICATE');
@@ -428,7 +431,12 @@ function createInvoices(services, C, P, S) {
     // المراجع ما زالت صالحة: سطور الاستلام (للأصناف وفروق الأسعار والمصروفات) من استلامات مرحّلة غير معكوسة
     for (const l of lines) atLine(l.line_no, () => {
       const refs = [l.receipt_line_id, ...db.prepare('SELECT receipt_line_id FROM pur_lc_allocations WHERE invoice_line_id = ?').all(l.id).map((a) => a.receipt_line_id)].filter(Boolean);
-      for (const r of refs) if (rlRow(r).receipt_status !== 'posted') fail(409, 'RECEIPT_NOT_POSTED', 'الاستلام المرجعي غير مرحّل أو معكوس');
+      for (const r of refs) {
+        const rr = rlRow(r);
+        if (rr.receipt_status !== 'posted') fail(409, 'RECEIPT_NOT_POSTED', 'الاستلام المرجعي غير مرحّل أو معكوس');
+        // [v1.2.1 FIX-06] حارس الترحيل (حتى لو تغيّر فرع المسودة بعد ربطها): الاستلام المرجعي من فرع الفاتورة نفسه، وإلا خرج GRNI بين الفروع
+        if (rr.receipt_branch !== inv.branch_id) fail(409, 'RECEIPT_BRANCH_MISMATCH', 'الاستلام المرجعي يتبع فرعًا آخر؛ تُحمَّل الفاتورة/تكلفة الشحن على استلامات فرعها فقط (لا آلية معتمدة لنقل التكلفة بين الفروع)', { receipt: rr.receipt_number });
+      }
     });
     const num = C.issueNumber(ctx, SERIES[inv.kind], inv.branch_id, inv.invoice_date, id, { open: true });
     // المبلغ الأساسي للمستند وتوزيعه على المكونات (السطور + الضريبة القابلة للاسترداد) — المجموع = المبلغ الأساسي بالضبط

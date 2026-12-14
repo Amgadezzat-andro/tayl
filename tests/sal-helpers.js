@@ -36,9 +36,9 @@ async function seedSal(s, { settings = {} } = {}) {
     limited: await cust({ code: 'CUS-LIM', nameAr: 'عميل بحد ائتمان', nameEn: 'Limited customer', customerType: 'company', currencyId: seed.egp.id, creditLimit: '1000' }),
   };
   // رصيد مخزون حقيقي عبر المحرك (إذن إضافة مقابل المستلم غير المفوتر)
-  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-01-10', counterAccountId: seed.A.grni.id,
+  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.raw.id, docDate: '2026-01-10', counterAccountId: seed.A.opening.id,
     lines: [{ itemId: seed.I.sugar.id, qty: '1000', unitCost: '10' }, { itemId: seed.I.bottle.id, qty: '500', unitCost: '2' }] });
-  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.alx.id, docDate: '2026-01-10', counterAccountId: seed.A.grni.id, lines: [{ itemId: seed.I.sugar.id, qty: '200', unitCost: '11' }] });
+  await postNewDoc(s, { docType: 'receipt', warehouseId: seed.W.alx.id, docDate: '2026-01-10', counterAccountId: seed.A.opening.id, lines: [{ itemId: seed.I.sugar.id, qty: '200', unitCost: '11' }] });
   return { ...seed, SA, vat, CU };
 }
 

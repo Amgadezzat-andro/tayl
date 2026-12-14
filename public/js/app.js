@@ -13,7 +13,7 @@
   const NAV = [
     { group: null, items: ['dashboard'] },
     { group: 'nav.group.accounting', items: ['accounts', 'costCenters', 'currencies', 'fiscalYears'] },
-    { group: 'nav.group.ledger', items: ['journal', 'openingEntries', 'journalRegister', 'accountStatement', 'trialBalance', 'documentSeries'] },
+    { group: 'nav.group.ledger', items: ['journal', 'openingEntries', 'journalRegister', 'accountStatement', 'trialBalance', 'controlRecon', 'documentSeries'] },
     { group: 'nav.group.reports', items: ['financialStatements', 'fsSettings', 'yearEnd', 'yearEndReports'] },
     { group: 'nav.group.treasury', items: ['trsDashboard', 'treasury', 'trsBanks', 'trsReceipts', 'trsPayments', 'trsTransfers', 'trsChequesIn', 'trsChequesOut', 'trsReconciliations', 'trsCashBook', 'trsBankBook', 'trsLiquidity', 'trsReports', 'trsSettings'] },   // [م8]
     { group: 'nav.group.fixedAssets', items: ['faDashboard', 'faAssets', 'faCategories', 'faNewAsset', 'faUnderConstruction', 'faProjects', 'faCapitalization', 'faSchedule', 'faDepRun', 'faDepRuns',

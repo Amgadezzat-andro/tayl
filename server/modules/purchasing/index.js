@@ -81,6 +81,19 @@ module.exports = {
     services.usage.register('pur_tax_code', 'purchasing', used('SELECT 1 FROM pur_order_lines WHERE tax_code_id = ? UNION ALL SELECT 1 FROM pur_invoice_lines WHERE tax_code_id = ? UNION ALL SELECT 1 FROM pur_quote_lines WHERE tax_code_id = ? LIMIT 1'));
     services.fiscal.registerPeriodActivity('purchasing', (d, periodId) => d.prepare('SELECT count(*) c FROM pur_journals WHERE fiscal_period_id = ?').get(periodId).c
       + d.prepare("SELECT count(*) c FROM pur_receipts WHERE fiscal_period_id = ? AND status <> 'draft'").get(periodId).c);
+    // [v1.2.1 FIX-07/08] حسابات مراقبة المشتريات: الموردون والدفعات المقدمة (لكل حساب وفرع)، والمستلم غير المفوتر (حساب الإعداد الحالي)
+    const apAccounts = () => { const s = C.settings(); return [...new Set([s.ap_account_id, s.advance_account_id,
+      ...db.prepare(`SELECT ap_account_id a FROM pur_supplier_groups UNION SELECT advance_account_id FROM pur_supplier_groups UNION SELECT ap_account_id FROM pur_suppliers
+        UNION SELECT advance_account_id FROM pur_suppliers UNION SELECT DISTINCT account_id FROM pur_ap_entries`).all().map((r) => r.a)].filter(Boolean))]; };
+    services.ledger.registerControl({ key: 'suppliers', label: { ar: 'الموردون', en: 'Suppliers' }, accounts: apAccounts,
+      subledger: () => db.prepare('SELECT branch_id, account_id, dec_sum(debit) d, dec_sum(credit) c FROM pur_ap_entries GROUP BY branch_id, account_id').all()
+        .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })) });
+    services.ledger.registerControl({ key: 'grni', label: { ar: 'مستلم غير مفوتر', en: 'Goods received not invoiced' },
+      accounts: () => [C.settings().grni_account_id].filter(Boolean),
+      subledger: () => { const a = C.settings().grni_account_id; if (!a) return [];
+        return db.prepare('SELECT r.branch_id, dec_sum(m.value) v FROM pur_grni_moves m JOIN pur_receipt_lines rl ON rl.id = m.receipt_line_id JOIN pur_receipts r ON r.id = rl.receipt_id GROUP BY r.branch_id').all()
+          .map((x) => ({ branchId: x.branch_id, accountId: a, amount: services.decimal.canonical(services.decimal.neg(x.v)) })); } });
+    // [v1.2.1 FIX-07] حارس الخزينة لحسابات الموردين (USE_SUPPLIER_PAYMENT) يسجّله cash-bank (يُحمَّل بعد المشتريات) بالاعتماد على هذا التسجيل
     // فحص سلامة الأستاذ يشمل المشتريات: كل قيد مشتريات في الأستاذ بسطوره، وحسابات الموردين تطابق قيودها، والمستلم غير المفوتر لا يترك بواقي
     services.ledger.registerIntegrity(() => {
       const D = services.decimal; const problems = [];

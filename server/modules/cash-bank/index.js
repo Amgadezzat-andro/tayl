@@ -8,6 +8,8 @@ const { createVouchers } = require('./vouchers');
 const { createTransfers } = require('./transfers');
 const { createRecon } = require('./recon');
 const { createReports } = require('./reports');
+const { createIntermediary } = require('./intermediary');
+const { inTransaction } = require('../../core/db');
 
 /**
  * الخزينة والبنوك (المرحلة 8، الإصدار 0.9.0).
@@ -39,12 +41,13 @@ module.exports = {
       { resource: 'treasury_accounting_settings', group: G, actions: ['view'], special: ['manage'] },
     ]);
     const B = createBook(services);
+    const INTER = createIntermediary(services, B);   // [v1.2.1 FIX-05]
     const V = createVouchers(services, B);
     const T = createTransfers(services, B);
     const R = createRecon(services, B, V);
     const REP = createReports(services, B, R);
     const D = services.decimal;
-    services.cashBank = { assertAvailable: B.assertAvailable, recordExternal: B.recordExternal, reverseMoves: B.reverseMoves, assertUnmatched: B.assertUnmatched,
+    services.cashBank = { intermediary: INTER, availableAt: B.availableAt, assertAvailable: B.assertAvailable, recordExternal: B.recordExternal, reverseMoves: B.reverseMoves, assertUnmatched: B.assertUnmatched,
       bookBalance: B.bookBalance, ledgerBalance: B.ledgerBalance, vouchers: V, transfers: T, recon: R, reports: REP };
 
     // ── حماية البيانات المرتبطة ──
@@ -57,7 +60,28 @@ module.exports = {
     services.usage.register('currency', 'cash-bank', used('SELECT 1 FROM trs_vouchers WHERE currency_id = ? UNION ALL SELECT 1 FROM trs_moves WHERE currency_id = ? LIMIT 1'));
     services.usage.register('cost_center', 'cash-bank', used('SELECT 1 FROM trs_vouchers WHERE cost_center_id = ? UNION ALL SELECT 1 FROM trs_gl_lines WHERE cost_center_id = ? LIMIT 1'));
     services.usage.register('payment_method', 'cash-bank', used('SELECT 1 FROM trs_vouchers WHERE payment_method_id = ? LIMIT 1'));
-    services.fiscal.registerPeriodActivity('cash-bank', (d, periodId) => d.prepare('SELECT count(*) c FROM trs_journals WHERE fiscal_period_id = ?').get(periodId).c);
+    services.fiscal.registerPeriodActivity('cash-bank', (d, periodId) => d.prepare('SELECT count(*) c FROM trs_journals WHERE fiscal_period_id = ?').get(periodId).c
+      + d.prepare('SELECT count(*) c FROM trs_acct_journals WHERE fiscal_period_id = ?').get(periodId).c);
+    services.ledger.registerIntegrity(() => INTER.integrity());
+    // [v1.2.1 FIX-07/08] حسابات مراقبة الخزينة الوسيطة = سطور قيود الخزينة بدورها (أيًّا كان الحساب
+    // وقت الترحيل) منسوبة لحساب الإعداد الحالي — فتغيير الحساب دون نقل موثق، أو قيد يدوي عليه، يظهر فرقًا.
+    // حسابات الخزائن/البنوك نفسها ليست ضمن المراقبة الصارمة: تصميم المرحلة 8 يقبل قيودًا خارجية عليها (إيداع مباشر بقيد) ويعرضها منفصلة في تقرير
+    // «الدفتر مقابل الأستاذ» والمتاح للصرف يحسبها؛ أي حركة دفتر بلا قيد يكشفها TREASURY_MOVE_WITHOUT_LEDGER أعلاه.
+    for (const [key, col, label] of [['cheques_in', 'cheques_in_account_id', { ar: 'شيكات تحت التحصيل', en: 'Cheques under collection' }],
+      ['cheques_out', 'cheques_out_account_id', { ar: 'شيكات صادرة', en: 'Cheques payable' }], ['transit', 'transit_account_id', { ar: 'تحويلات بالطريق', en: 'Transfers in transit' }]]) {
+      services.ledger.registerControl({ key: `treasury_${key}`, label, accounts: () => [B.settings()[col]].filter(Boolean),
+        subledger: () => { const a = B.settings()[col]; if (!a) return [];
+          return db.prepare('SELECT j.branch_id, dec_sum(l.debit) d, dec_sum(l.credit) c FROM trs_gl_lines l JOIN trs_journals j ON j.id = l.journal_id WHERE l.role = ? GROUP BY j.branch_id').all(key)
+            .map((r) => ({ branchId: r.branch_id, accountId: a, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })); } });
+    }
+    // [v1.2.1 FIX-07] لا سند عام على أي حساب مراقبة لدفتر فرعي (المبيعات والمشتريات تضيف رسائلها الخاصة)؛ الاستدعاء الداخلي من وحداتها مسموح
+    V.addCounterGuard((ctx, kind, v, opts = {}) => {
+      if (opts.internal || v.counter_account_id == null) return;
+      const all = services.ledger.controlOf(v.counter_account_id);
+      if (all.includes('suppliers')) throw new HttpError(409, 'USE_SUPPLIER_PAYMENT', 'الصرف/القبض على حساب الموردين يتم من «سداد الموردين» (بالتخصيص على الفواتير)، لا من سند عام');
+      const ctl = all.filter((k) => k !== 'customers');   // العملاء: حارس المبيعات برسالته (USE_CUSTOMER_RECEIPT)
+      if (ctl.length) throw new HttpError(409, 'CONTROL_ACCOUNT_NOT_ALLOWED', 'الحساب المقابل حساب مراقبة لدفتر فرعي؛ لا يُرحَّل عليه سند عام — استخدم مستند الوحدة المختصة', { controls: ctl });
+    });
 
     // فحص السلامة: كل قيد خزينة في الأستاذ بسطوره، وكل سطر خزينة له حركة دفتر، وكل دفعة مورد مرحّلة لها حركة، وحركات الدفتر = قيودها
     services.ledger.registerIntegrity(() => {
@@ -158,6 +182,7 @@ module.exports = {
         matchDays: s.match_days, accounts: Object.fromEntries(Object.entries(ACC_COLS).map(([k, c]) => [k, s[c] ?? null])), accountLabels: Object.fromEntries(Object.entries(ACC_COLS).map(([k, c]) => [k, acc(s[c])])) };
     };
     router.get(`${BASE}/settings`, { auth: true }, (ctx) => { anyOf(ctx, ['treasury_settings.view', 'treasury_accounting_settings.view', 'treasury_settings.manage', 'treasury_accounting_settings.manage']); return settingsOut(); });
+    router.get(`${BASE}/settings/account-changes`, { auth: true }, (ctx) => { anyOf(ctx, ['treasury_accounting_settings.view', 'treasury_accounting_settings.manage']); return { items: INTER.history() }; });
     router.put(`${BASE}/settings`, { auth: true }, async (ctx) => {
       const b = await body(ctx);
       const before = B.settings();
@@ -167,7 +192,7 @@ module.exports = {
       const accs = b.accounts && typeof b.accounts === 'object' ? b.accounts : null;
       if (general && !ctx.access.can('treasury_settings.manage')) throw new HttpError(403, 'FORBIDDEN', 'لا تملك صلاحية تنفيذ هذه العملية', { permission: 'treasury_settings.manage' });
       if (accs && !ctx.access.can('treasury_accounting_settings.manage')) throw new HttpError(403, 'FORBIDDEN', 'لا تملك صلاحية تنفيذ هذه العملية', { permission: 'treasury_accounting_settings.manage' });
-      const sets = []; const p = [];
+      const sets = []; const p = []; const changes = [];
       if ('requirePaymentApproval' in d) { sets.push('require_payment_approval = ?'); p.push(d.requirePaymentApproval ? 1 : 0); }
       if ('transfersInTransit' in d) { sets.push('transfers_in_transit = ?'); p.push(d.transfersInTransit ? 1 : 0); }
       if ('duplicateReferencePolicy' in d) { sets.push('duplicate_reference_policy = ?'); p.push(d.duplicateReferencePolicy); }
@@ -185,11 +210,24 @@ module.exports = {
           sets.push(`${c} = ?`); p.push(v);
         }
       }
-      if (sets.length) db.prepare(`UPDATE trs_settings SET ${sets.join(', ')}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = 1`).run(...p);
-      const after = B.settings();
-      const changed = Object.keys(after).filter((k) => k !== 'updated_at' && after[k] !== before[k]);
-      if (changed.length) audit.fromCtx(ctx, { action: 'treasury.settings_updated', source: 'cash-bank', entityType: 'trs_settings', entityId: 1, details: Object.fromEntries(changed.map((k) => [k, { from: before[k], to: after[k] }])) });
-      return settingsOut();
+      // [v1.2.1 FIX-05] الحسابات الوسيطة: لا تغيير مع بنود/أرصدة مفتوحة إلا بنقل موثق؛ الكل في معاملة واحدة (التحديث + قيود النقل + السجل)
+      const cr = b.changeReason == null || b.changeReason === '' ? null : String(b.changeReason).trim();
+      if (cr != null && (cr.length < 3 || cr.length > 500)) throw new HttpError(400, 'VALIDATION', 'بيانات غير صالحة', { fields: { changeReason: cr.length < 3 ? 'TOO_SHORT' : 'TOO_LONG' } });
+      inTransaction(db, () => {
+        if (accs) {
+          for (const [k, c] of Object.entries(ACC_COLS)) {
+            if (!(k in accs) || !INTER.SETTINGS[c]) continue;
+            const v = accs[k] === '' || accs[k] == null ? null : Number(accs[k]);
+            if (before[c] != null && before[c] !== v) changes.push(INTER.prepareChange(ctx, c, before[c], v, { transferBalances: b.transferBalances === true, reason: cr }));
+          }
+        }
+        if (sets.length) db.prepare(`UPDATE trs_settings SET ${sets.join(', ')}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = 1`).run(...p);
+        for (const ch of changes) INTER.record(ctx, ch);
+        const after = B.settings();
+        const changed = Object.keys(after).filter((k) => k !== 'updated_at' && after[k] !== before[k]);
+        if (changed.length) audit.fromCtx(ctx, { action: 'treasury.settings_updated', source: 'cash-bank', entityType: 'trs_settings', entityId: 1, details: Object.fromEntries(changed.map((k) => [k, { from: before[k], to: after[k] }])) });
+      });
+      return { ...settingsOut(), ...(changes.length ? { accountChanges: changes.map((ch) => ({ setting: ch.col, journals: ch.journals })) } : {}) };
     });
 
     // ── السندات ──

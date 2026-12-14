@@ -309,10 +309,12 @@ test('inv 24، 42: تقييم المخزون يطابق الأستاذ؛ الر�
   await receipt(s, seed, { date: '2026-03-01', lines: [{ itemId: seed.I.sugar.id, qty: '10', unitCost: '6' }] });
   r = await recon(s);
   assert.equal(r.reconciled, true, JSON.stringify(r.rows));
-  // قيد يدوي على حساب المخزون ⇒ فرق غير مفسر يمنع الاعتماد
-  await postJournal(s, seed, '2026-03-02', [{ accountId: seed.A.inventory.id, debit: '7' }, { accountId: seed.acc.cash.id, credit: '7' }]);
+  // [v1.2.1 FIX-07] قيد يدوي عادي على حساب المخزون (حساب مراقبة) يُرفض في الخادم — كان يُقبل ويظهر فرقًا غير مفسر في التقرير فقط
+  const mj = ok(await a.post('/api/journal', { branchId: seed.hq.id, entryDate: '2026-03-02', description: 'يدوي', lines: [{ accountId: seed.A.inventory.id, debit: '7' }, { accountId: seed.acc.cash.id, credit: '7' }] }));
+  assert.equal(err(await a.post(`/api/journal/${mj.id}/post`, {})), 'CONTROL_ACCOUNT_MANUAL');
   r = await recon(s);
-  assert.equal(r.reconciled, false); assert.equal(r.rows.find((x) => x.account === '1201').glOther, '157');
+  assert.equal(r.reconciled, true); assert.equal(r.rows.find((x) => x.account === '1201').glOther, '150');   // الافتتاحي فقط
+  assert.equal(s.app.services.ledger.integrity().ok, true);
 });
 
 // ── هـ) الدفعات والجودة والأرقام المسلسلة ──

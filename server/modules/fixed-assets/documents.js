@@ -93,12 +93,20 @@ function createDocuments(services, C, E) {
       if (usedBy) throw field('purInvoiceLineId', 'LINE_ALREADY_USED', { document: usedBy.number || `#${usedBy.id}` });
       out.purLine = l;
     } else if (['acquisition', 'project_cost'].includes(kind) || (kind === 'improvement')) {
-      if (d.counter_account_id != null) C.postable(ctx, d.counter_account_id, 'counterAccountId');
+      if (d.counter_account_id != null) {
+        C.postable(ctx, d.counter_account_id, 'counterAccountId');
+        // [v1.2.1 FIX-07] الحساب المقابل لا يكون حساب مراقبة لدفتر فرعي (مثل حساب الموردين: الشراء الآجل للأصل يمر بفاتورة مشتريات مرتبطة)
+        if (services.ledger.controlOf(d.counter_account_id).length) throw field('counterAccountId', 'CONTROL_ACCOUNT');
+      }
     }
     if (kind === 'improvement' && d.capitalize === 0 && d.expense_account_id != null) C.postable(ctx, d.expense_account_id, 'expenseAccountId');
     if (kind === 'disposal') {
       if (d.proceeds_account_id != null) C.postable(ctx, d.proceeds_account_id, 'proceedsAccountId');
       if (d.expenses_account_id != null) C.postable(ctx, d.expenses_account_id, 'expensesAccountId');
+      // [v1.2.1 FIX-07] لا حساب مراقبة لدفتر فرعي (العملاء/الموردين...) كحساب متحصلات أو مصروفات بيع: يتحصل من العميل بفاتورة/سند مختص
+      for (const [col, f] of [['proceeds_account_id', 'proceedsAccountId'], ['expenses_account_id', 'expensesAccountId']]) {
+        if (d[col] != null && services.ledger.controlOf(d[col]).length) throw field(f, 'CONTROL_ACCOUNT');
+      }
     }
     return out;
   }
@@ -217,6 +225,22 @@ function createDocuments(services, C, E) {
     for (const p of depPlans) E.record(p.asset, p.line, { docId: v.id, journal });
     return journal;
   }
+  /**
+   * [v1.2.1 FIX-03] حارس التاريخ الرجعي للأصول: المستند الذي يغيّر قيمة الأصل (تحسين رأسمالي/انخفاض/عكس انخفاض/استبعاد) لا يسبق
+   * آخر إهلاك فعّال (وإلا قيس على قيمة لاحقة لتاريخه ولم يُعَد احتساب إهلاك الفترات بينهما) ولا آخر حركة قائمة على الأصل.
+   * الحل المعتمد هو المنع (لا إعادة احتساب تاريخية): الطريق الصحيح هو عكس دفعات الإهلاك اللاحقة ثم ترحيل المستند.
+   */
+  function assertValueChangeDate(a, docDate, purpose) {
+    const msg = 'تاريخ المستند يسبق آخر إهلاك/حركة مرحّلة على الأصل؛ المستند يغيّر قيمة الأصل وسيُقاس على قيمة لاحقة لتاريخه دون إعادة احتساب الإهلاك — اعكس دفعات الإهلاك اللاحقة أولًا أو استخدم تاريخًا لاحقًا';
+    // الاستبعاد: فحص الإهلاك اللاحق قائم في catchUp (DEPRECIATED_BEYOND_DATE)؛ هنا الحركات اللاحقة الأخرى (تحسين/انخفاض/نقل) فقط
+    if (purpose !== 'disposal') {
+      const cut = E.cutoff(docDate, C.settings().convention, 'change');
+      services.backdate.assert({ date: cut, code: 'FA_BACKDATED_VALUE_CHANGE', message: msg, entity: { asset: a.code, docDate },
+        sources: [{ kind: 'depreciation', sql: 'SELECT max(to_date) d FROM fa_dep_lines WHERE asset_id = ? AND active = 1', params: [a.id] }] });
+    }
+    services.backdate.assert({ date: docDate, code: 'FA_BACKDATED_VALUE_CHANGE', message: msg, entity: { asset: a.code, docDate },
+      sources: [{ kind: 'asset_txn', sql: "SELECT max(txn_date) d FROM fa_txns WHERE asset_id = ? AND kind NOT IN ('reversal', 'depreciation') AND reversed_by IS NULL", params: [a.id] }] });
+  }
   function depBefore(a, onDate, purpose) {
     const line = E.catchUp(a, onDate, purpose);
     return line ? [{ asset: a, line }] : [];
@@ -319,6 +343,7 @@ function createDocuments(services, C, E) {
       } else if (kind === 'improvement') {
         if (!D.gt(amountBase, '0')) throw field('amount', 'MUST_BE_POSITIVE');
         if (v.capitalize === 1) {
+          assertValueChangeDate(a, v.doc_date, 'change');
           const dep = depBefore(a, v.doc_date, 'change');
           if (o.purLine) {
             journal = dep.length ? postWith(ctx, v, { lines: [], depPlans: dep, description: `إهلاك حتى تحسين ${a.code} — ${label}` }) : null;
@@ -348,6 +373,7 @@ function createDocuments(services, C, E) {
         if (v.recoverable_amount == null) throw field('recoverableAmount', 'REQUIRED');
         if (!v.reason || v.reason.trim().length < 3) throw field('reason', 'REQUIRED');
         if (!a.impairment_loss_account_id) fail(409, 'ACCOUNTING_SETTINGS_MISSING', 'حساب خسائر انخفاض القيمة غير محدد للأصل/التصنيف', { role: 'impairment_loss' });
+        assertValueChangeDate(a, v.doc_date, 'change');
         const dep = depBefore(a, v.doc_date, 'change');
         const st = C.state(a.id);
         const nbvAfterDep = D.canonical(D.sub(st.nbv, D.sum(dep.map((x) => x.line.amount).concat(['0']))));
@@ -391,6 +417,7 @@ function createDocuments(services, C, E) {
         const proceeds = v.proceeds || '0'; const expenses = v.selling_expenses || '0';
         if (v.disposal_reason === 'sale' && !D.gt(proceeds, '0')) throw field('proceeds', 'REQUIRED');
         if (!a.disposal_account_id) fail(409, 'ACCOUNTING_SETTINGS_MISSING', 'حساب أرباح/خسائر الاستبعاد غير محدد', { role: 'disposal' });
+        assertValueChangeDate(a, v.doc_date, 'disposal');   // [v1.2.1] لا استبعاد بتاريخ يسبق تحسينًا/انخفاضًا/نقلًا لاحقًا
         const dep = depBefore(a, v.doc_date, 'disposal');
         const st = C.state(a.id);
         const depAmt = D.sum(dep.map((x) => x.line.amount).concat(['0']));

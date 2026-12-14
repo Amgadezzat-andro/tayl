@@ -129,6 +129,10 @@ function registerReports(router, services) {
     const hasTrs = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trs_journals'").get();
     const trsMeta = hasTrs ? db.prepare(`SELECT j.source_kind, j.description, b.code branch_code, ${TRS_REF} reference FROM trs_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?`) : null;
     const trs = (id) => { const m = (trsMeta && trsMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: m.reference, entry_type: 'treasury_' + m.source_kind }; };
+    // [v1.2.1] قيود نقل أرصدة الحسابات الوسيطة للخزينة
+    const tadjMeta = hasTrs && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trs_acct_journals'").get()
+      ? db.prepare('SELECT j.source_kind, j.description, b.code branch_code FROM trs_acct_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?') : null;
+    const tadj = (id) => { const m = (tadjMeta && tadjMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: null, entry_type: 'treasury_adjustment_' + m.source_kind }; };
     const hasFa = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fa_journals'").get();
     const faMeta = hasFa ? db.prepare(`SELECT j.source_kind, j.description, b.code branch_code, ${FA_REF} reference FROM fa_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?`) : null;
     const fa = (id) => { const m = (faMeta && faMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: m.reference, entry_type: 'fixed_assets_' + m.source_kind }; };
@@ -137,7 +141,7 @@ function registerReports(router, services) {
     const mfgMeta = hasMfgTables() ? db.prepare(`SELECT j.source_kind, j.description, b.code branch_code, ${MFG_REF} reference FROM mfg_journals j JOIN branches b ON b.id = j.branch_id WHERE j.id = ?`) : null;
     const mfg = (id) => { const m = (mfgMeta && mfgMeta.get(id)) || {}; return { description: m.description, branch_code: m.branch_code, reference: m.reference, entry_type: 'manufacturing_' + m.source_kind }; };
     const items = docs.slice(0, limit).map((d) => {
-      const m = d.source_type === 'journal' ? meta.get(d.source_id) : d.source_type === 'inventory' ? inv(d.source_id) : d.source_type === 'purchasing' ? pur(d.source_id) : d.source_type === 'treasury' ? trs(d.source_id) : d.source_type === 'fixed_assets' ? fa(d.source_id) : d.source_type === 'sales' ? sal(d.source_id) : d.source_type === 'manufacturing' ? mfg(d.source_id) : ye(d.source_id);
+      const m = d.source_type === 'journal' ? meta.get(d.source_id) : d.source_type === 'inventory' ? inv(d.source_id) : d.source_type === 'purchasing' ? pur(d.source_id) : d.source_type === 'treasury' ? trs(d.source_id) : d.source_type === 'fixed_assets' ? fa(d.source_id) : d.source_type === 'sales' ? sal(d.source_id) : d.source_type === 'manufacturing' ? mfg(d.source_id) : d.source_type === 'treasury_adjustment' ? tadj(d.source_id) : ye(d.source_id);
       return {
         sourceType: d.source_type, sourceId: d.source_id, number: d.doc_number, date: d.posting_date, branchCode: m.branch_code,
         entryType: m.entry_type, description: m.description, reference: m.reference, reason: m.reason,

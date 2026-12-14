@@ -36,6 +36,19 @@ function createPrecisionService({ db, audit, decimal }) {
 
     return inTransaction(db, () => {
       const before = rows();
+      // [v1.2.1 §5] بعد وجود قيود مرحّلة: لا تغيير لدقة الحفظ أو قاعدة التقريب الفعلية لأي نوع/عملة مستخدمة (تغيّر نتائج إعادة الاحتساب
+      // والعكوس والتوزيع لأرصدة سابقة)؛ دقة العرض مسموحة. التحقق في الخادم فلا تتجاوزه الواجهة.
+      const posted = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gl_entries'").get() && db.prepare('SELECT 1 FROM gl_entries LIMIT 1').get();
+      if (posted) {
+        const old = createPolicy(before);
+        const used = ['', ...db.prepare('SELECT DISTINCT c.code FROM gl_entries g JOIN currencies c ON c.id = g.currency_id').all().map((r) => r.code)];
+        const changed = [];
+        for (const kind of Object.keys(KINDS)) for (const cur of used) {
+          const a = old.resolve(kind, cur); const b = policy.resolve(kind, cur);
+          if (a.commitScale !== b.commitScale || a.rounding !== b.rounding) changed.push({ kind, currency: cur || '*', from: `${a.commitScale}/${a.rounding}`, to: `${b.commitScale}/${b.rounding}` });
+        }
+        if (changed.length) throw new HttpError(409, 'PRECISION_LOCKED', 'توجد قيود مرحّلة: لا يمكن تغيير دقة الحفظ أو قاعدة التقريب للأنواع/العملات المستخدمة (دقة العرض مسموحة)', { changes: changed.slice(0, 20) });
+      }
       db.prepare("DELETE FROM decimal_policy WHERE currency <> ''").run();
       const up = db.prepare(`INSERT INTO decimal_policy (kind, currency, commit_scale, display_scale, rounding, updated_by) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT (kind, currency) DO UPDATE SET commit_scale = excluded.commit_scale, display_scale = excluded.display_scale,

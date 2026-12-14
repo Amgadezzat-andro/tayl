@@ -183,6 +183,8 @@ function createCommon(services) {
       db.prepare(`INSERT INTO mfg_wip_moves (order_id, move_date, stage_id, element, source_kind, source_id, amount, qty, reverses_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(m.order_id, onDate, m.stage_id, m.element, m.source_kind, m.source_id, neg(m.amount), neg(m.qty), m.id);
     }
+    // [v1.2.1 FIX-01] العكس لا يترك رصيد WIP سالبًا (مثل عكس صرف بعد استلام نهائي استهلكه)
+    for (const oid of new Set(rows.map((m) => m.order_id))) assertWipNonNegative(oid, onDate);
     return rows.length;
   }
   /** رصيد WIP للأمر (اختياريًا حتى تاريخ، ولمرحلة). */
@@ -191,6 +193,33 @@ function createCommon(services) {
     if (asOf) { w.push('move_date <= ?'); p.push(asOf); }
     if (stageId !== undefined) { w.push('stage_id IS ?'); p.push(stageId); }
     return db.prepare(`SELECT dec_sum(amount) a FROM mfg_wip_moves WHERE ${w.join(' AND ')}`).get(...p).a || '0';
+  }
+
+  // ── [v1.2.1 FIX-01] حارس التاريخ الرجعي للتصنيع (حسب الأثر على تكلفة WIP) ──
+  /**
+   * الاستلام يستهلك رصيد WIP المتاح في تاريخه: لا استلام بتاريخ يسبق أي حركة WIP على الأمر (صرف/مرتجع/عمالة/توزيع/استلام سابق/عكس)،
+   * وإلا حُسبت تكلفته من حركات لاحقة لتاريخه وأصبح رصيد WIP التاريخي سالبًا.
+   */
+  function assertReceiptDate(o, date) {
+    services.backdate.assert({ date, code: 'MFG_BACKDATED_RECEIPT', entity: { order: o.number },
+      message: 'تاريخ الاستلام يسبق آخر حركة على أمر الإنتاج (صرف/عمالة/توزيع/استلام)؛ تكلفة الاستلام تُحسب من الحركات المتاحة في تاريخه فقط — استخدم تاريخًا لا يسبق آخر حركة',
+      sources: [{ kind: 'wip_move', sql: 'SELECT max(move_date) d FROM mfg_wip_moves WHERE order_id = ?', params: [o.id] }] });
+  }
+  /** المدخلات (صرف/مرتجع/عمالة/توزيع) لا تسبق استلامًا مرحّلًا على الأمر: الاستلام احتسب تكلفته من رصيد WIP في تاريخه. */
+  function assertInputDate(o, date) {
+    services.backdate.assert({ date, code: 'MFG_BACKDATED_INPUT', entity: { order: o.number },
+      message: 'تاريخ الحركة يسبق استلام إنتاج مرحّلًا على الأمر؛ احتُسبت تكلفة ذلك الاستلام من رصيد WIP في تاريخه — استخدم تاريخًا لا يسبق آخر استلام أو اعكس الاستلام أولًا',
+      sources: [{ kind: 'mfg_receipt', sql: "SELECT max(receipt_date) d FROM mfg_receipts WHERE order_id = ? AND status = 'posted'", params: [o.id] }] });
+  }
+  /** رصيد WIP للأمر في نهاية كل يوم من fromDate فصاعدًا لا يصبح سالبًا (شبكة أمان بعد أي حركة سالبة/عكس). */
+  function assertWipNonNegative(orderId, fromDate) {
+    let bal = '0'; let day = null;
+    const check = () => { if (day && day >= fromDate && D.isNegative(bal)) fail(409, 'MFG_WIP_NEGATIVE', 'العملية تجعل رصيد الإنتاج تحت التشغيل للأمر سالبًا في تاريخ لاحق؛ اعكس الاستلامات اللاحقة أولًا', { date: day, balance: D.canonical(bal) }); };
+    for (const m of db.prepare('SELECT move_date, amount FROM mfg_wip_moves WHERE order_id = ? ORDER BY move_date, id').iterate(orderId)) {
+      if (day !== null && m.move_date !== day) check();
+      day = m.move_date; bal = D.add(bal, m.amount);
+    }
+    check();
   }
 
   /** سجل حركة المستند (التدقيق). */
@@ -209,7 +238,7 @@ function createCommon(services) {
   return {
     fail, can, need, base, today, settings, field, stamp, replay, remember, once, dec, pct, date, text, reason, idOf, amt, qtyc, ucost, add, sub, neg, sumOf, atLine,
     itemRow, productRow, whRow, stageRow, wcRow, usableItem, factorOf, toBase, warehouse, branchOk, checkAccount, settingAcc, wipAccountFor, varianceAccountFor,
-    accBrief, brief, issueNumber, preflight, J, line, wipMove, reverseWip, wipBalance, history, userName, reversalDate, audit, D, db, DATE_RE, SETTING_ACCOUNTS, ROLES,
+    accBrief, brief, issueNumber, preflight, J, line, wipMove, reverseWip, wipBalance, assertReceiptDate, assertInputDate, assertWipNonNegative, history, userName, reversalDate, audit, D, db, DATE_RE, SETTING_ACCOUNTS, ROLES,
   };
 }
 

@@ -105,7 +105,7 @@ function createTransfers(services, B) {
       B.preflight(ctx, x.from_branch_id, x.transfer_date, { reason: body.periodReason || x.override_reason, docLabel: `transfer ${id}` });
       if (!x.in_transit && from.branch_id !== to.branch_id) throw field('inTransit', 'CROSS_BRANCH_REQUIRES_TRANSIT');
       const out = D.canonical(D.add(x.amount, x.fee_amount));
-      const overdraft = B.assertAvailable(ctx, from, out, { reason: x.override_reason, docLabel: `transfer ${id}` });
+      const overdraft = B.assertAvailable(ctx, from, out, { reason: x.override_reason, docLabel: `transfer ${id}`, date: x.transfer_date });
       const num = B.issueNumber(ctx, 'trs_transfer', x.from_branch_id, x.transfer_date, id);
       const fromDoc = { currency_id: from.currency_id, rate: x.from_rate, rate_source: x.from_rate_source };
       const toDoc = { currency_id: to.currency_id, rate: x.to_rate, rate_source: x.to_rate_source };
@@ -163,7 +163,7 @@ function createTransfers(services, B) {
       const date = d.date || (B.today() > (x.received_date || x.transfer_date) ? B.today() : (x.received_date || x.transfer_date));
       B.preflight(ctx, x.from_branch_id, date, { reason: body.periodReason || d.reason, docLabel: x.number });
       const to = db.prepare('SELECT * FROM treasuries WHERE id = ?').get(x.to_treasury_id);
-      if (x.status === 'completed') B.assertAvailable(ctx, to, x.to_amount, { reason: body.overrideReason, docLabel: x.number });
+      if (x.status === 'completed') B.assertAvailable(ctx, to, x.to_amount, { reason: body.overrideReason, docLabel: x.number, date });
       const outs = [];
       if (x.in_journal_id) { const j = B.J.reverseJournal(ctx, x.in_journal_id, { date, description: `عكس استلام ${x.number}` }); outs.push(j); }
       const j = B.J.reverseJournal(ctx, x.out_journal_id, { date, description: `عكس تحويل ${x.number}` }); outs.push(j);

@@ -72,7 +72,7 @@ test('4-5 capitalization: direct acquisition, from a posted purchase invoice lin
   const a = s.admin;
   // مباشر بعملة أجنبية: السعر محفوظ والأصل بالأساسية
   const x = await newAsset(s, seed, { code: 'V-1', categoryId: seed.CAT.veh.id });
-  const d = await postDoc(s, 'acquisitions', { assetId: x.id, docDate: '2026-11-02', readyDate: '2026-11-02', currencyId: seed.usd.id, amount: '200', counterAccountId: seed.A.ap.id });
+  const d = await postDoc(s, 'acquisitions', { assetId: x.id, docDate: '2026-11-02', readyDate: '2026-11-02', currencyId: seed.usd.id, amount: '200', counterAccountId: seed.A.opening.id });
   assert.equal(d.rate, '50'); assert.equal(d.baseAmount, '10000'); assert.match(d.number, /^FAD/);
   assert.equal(gl(s, seed.FA.vehicles.id), '10000');
   const xa = ok(await a.get(`${F}/assets/${x.id}`));
@@ -104,7 +104,7 @@ test('4-5 capitalization: direct acquisition, from a posted purchase invoice lin
   // مشروع تحت التنفيذ: تكلفة يدوية + سطر فاتورة على حساب تحت التنفيذ ⇒ رسملة لأصلين
   const pr = ok(await a.post(`${F}/projects`, { code: 'PRJ-1', nameAr: 'خط إنتاج', nameEn: 'Production line', branchId: seed.hq.id, startDate: '2026-09-01' }));
   assert.equal(pr.cipAccountId, seed.FA.cip.id);
-  await postDoc(s, 'project-costs', { projectId: pr.id, docDate: '2026-09-10', amount: '30000', counterAccountId: seed.A.ap.id, reason: 'أعمال مدنية' });
+  await postDoc(s, 'project-costs', { projectId: pr.id, docDate: '2026-09-10', amount: '30000', counterAccountId: seed.A.opening.id, reason: 'أعمال مدنية' });
   const iv2 = ok(await a.post(`${PB}/invoices`, { kind: 'invoice', supplierId: seed.S.local.id, branchId: seed.hq.id, supplierInvoiceNo: 'FA-INV-2', invoiceDate: '2026-10-01', directReason: 'معدات المشروع',
     lines: [{ lineKind: 'service', description: 'معدات', qty: '1', unitPrice: '18000', accountId: seed.FA.cip.id }] }));
   const inv2 = ok(await a.post(`${PB}/invoices/${iv2.id}/post`, { idempotencyKey: key() })).document;
@@ -252,12 +252,12 @@ test('16-18 improvements (capital vs maintenance, life extension), impairment an
   const x = await acquired(s, seed, { code: 'IMP', cost: '12000', date: '2026-01-01' });
   ok(await runDep(s, '2026-06'));                                                       // 6 أشهر ⇒ 1200
   // 16) تحسين رأسمالي في 1 يوليو + تمديد العمر 12 شهرًا ⇒ للمستقبل
-  const im = await postDoc(s, 'improvements', { assetId: x.id, docDate: '2026-07-01', capitalize: true, improvementType: 'capacity_increase', amount: '2160', counterAccountId: seed.A.ap.id, lifeExtensionMonths: 12, reason: 'رفع الطاقة' });
+  const im = await postDoc(s, 'improvements', { assetId: x.id, docDate: '2026-07-01', capitalize: true, improvementType: 'capacity_increase', amount: '2160', counterAccountId: seed.A.opening.id, lifeExtensionMonths: 12, reason: 'رفع الطاقة' });
   assert.equal(im.status, 'posted');
   let st = ok(await a.get(`${F}/assets/${x.id}`));
   assert.equal(st.cost, '14160'); assert.equal(st.usefulLifeMonths, 72);
   // صيانة تشغيلية: مصروف لا يمس الأصل
-  await postDoc(s, 'improvements', { assetId: x.id, docDate: '2026-07-02', capitalize: false, improvementType: 'maintenance', amount: '500', counterAccountId: seed.A.ap.id, expenseAccountId: seed.FA.maintenance.id });
+  await postDoc(s, 'improvements', { assetId: x.id, docDate: '2026-07-02', capitalize: false, improvementType: 'maintenance', amount: '500', counterAccountId: seed.A.opening.id, expenseAccountId: seed.FA.maintenance.id });
   assert.equal(ok(await a.get(`${F}/assets/${x.id}`)).cost, '14160'); assert.equal(gl(s, seed.FA.maintenance.id), '500');
   // الأشهر التالية: (14160 − 1200) ÷ (72 − 6) = 196.36363636
   const pv = ok(await a.post(`${F}/depreciation/preview`, { period: '2026-07' }));
@@ -336,7 +336,7 @@ test('20-21 disposal and sale: depreciation to date first, cost/accumulated/impa
   assert.equal(err(await a.post(`${F}/disposals/${d0.id}/post`, {})), 'DEPRECIATED_BEYOND_DATE');
   ok(await a.post(`${F}/disposals/${d0.id}/cancel`, {}));
   // بيع في 15 يوليو بـ 11500 ومصروفات 200: إهلاك حتى التاريخ 200 × 15/31
-  const d = ok(await a.post(`${F}/disposals`, { assetId: x.id, docDate: '2026-07-15', disposalReason: 'sale', proceeds: '11500', sellingExpenses: '200', expensesAccountId: seed.A.ap.id, reason: 'بيع لمورد' }));
+  const d = ok(await a.post(`${F}/disposals`, { assetId: x.id, docDate: '2026-07-15', disposalReason: 'sale', proceeds: '11500', sellingExpenses: '200', expensesAccountId: seed.FA.maintenance.id, reason: 'بيع لمورد' }));
   const pvw = ok(await a.get(`${F}/disposals/${d.id}/preview`));
   assert.equal(pvw.depreciationToDate, '96.77419355'); assert.equal(pvw.nbv, '10703.22580645'); assert.equal(pvw.gain, '596.77419355');
   const pd = ok(await a.post(`${F}/disposals/${d.id}/post`, { idempotencyKey: key() })).document;
@@ -480,7 +480,7 @@ test('24-26 permissions and branch scope, closed periods, idempotency and concur
   const feb = s.app.db.prepare("SELECT id FROM fiscal_periods WHERE start_date = '2026-02-01'").get().id;
   ok(await a.post(`/api/fiscal-periods/${feb}/close`, { reason: 'إقفال فبراير' }));
   assert.match(err(await runDep(s, '2026-02')), /PERIOD/);
-  const im = ok(await a.post(`${F}/improvements`, { assetId: x.id, docDate: '2026-02-10', capitalize: true, amount: '100', counterAccountId: seed.A.ap.id }));
+  const im = ok(await a.post(`${F}/improvements`, { assetId: x.id, docDate: '2026-02-10', capitalize: true, amount: '100', counterAccountId: seed.A.opening.id }));
   assert.match(err(await a.post(`${F}/improvements/${im.id}/post`, {})), /PERIOD/);
   ok(await a.post(`/api/fiscal-periods/${feb}/reopen`, { reason: 'فتح', confirm: true }));
   assert.equal(err(await runDep(s, '2026-12')), 'FUTURE_PERIOD');

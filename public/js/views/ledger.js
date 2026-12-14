@@ -215,4 +215,26 @@ TAYL.views = TAYL.views || {};
       await shell.show();
     },
   };
+
+  // ════════ [v1.2.1 FIX-08] مطابقة حسابات المراقبة مع الدفاتر الفرعية بالقيمة ════════
+  // لكل (حساب، فرع) بالعملة الأساسية: قيمة الأستاذ، قيمة الدفتر الفرعي، الفرق، الدفاتر المعنية، ومصادر قيود الأستاذ (لتحديد سبب الفرق).
+  TAYL.views.controlRecon = {
+    key: 'nav.controlRecon', perm: 'ledger.view',
+    async render(root) {
+      let r;
+      try { r = await api.get('/api/ledger/control-reconciliation'); } catch (e) { fill(root, pageHead('nav.controlRecon'), panel(null, el('p', { class: 'error', text: errorText(e) }))); return; }
+      const rows = r.rows.map((x) => el('tr', null,
+        el('td', null, el('code', { dir: 'ltr', text: x.account })), el('td', { text: name({ nameAr: x.accountName.ar, nameEn: x.accountName.en }) }), el('td', { text: x.branch }), el('td', { text: r.baseCurrency }),
+        el('td', { text: x.controls.map((k) => t('ledger.control.' + k)).join(' / ') }),
+        el('td', { class: 'num-col' }, num(x.gl)), el('td', { class: 'num-col' }, num(x.subledger)), el('td', { class: 'num-col' }, num(x.difference)),
+        el('td', { dir: 'ltr', text: Object.entries(x.sources).map(([k, v]) => `${k}: ${v}`).join(' | ') }),
+        el('td', null, badge(x.ok ? 'ledger.reconOk' : 'ledger.reconDiff', x.ok ? 'ok' : 'bad'))));
+      fill(root, pageHead('nav.controlRecon'), panel(null, el('p', { class: 'muted', text: t('ledger.controlReconIntro') }),
+        el('div', { class: 'je-totals' }, badge(r.ok ? 'ledger.reconAllOk' : 'ledger.reconHasDiff', r.ok ? 'ok' : 'bad')),
+        el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
+          el('thead', null, el('tr', null, ['ledger.accountCode', 'ledger.accountName', 'ledger.branch', 'ledger.currency', 'ledger.subledger', 'ledger.glValue', 'ledger.subledgerValue',
+            'ledger.difference', 'ledger.glSources', 'ledger.status'].map((k) => el('th', { text: t(k) })))),
+          el('tbody', null, rows.length ? rows : el('tr', null, el('td', { colspan: '10', class: 'muted', text: t('ledger.noData') })))))));
+    },
+  };
 })();

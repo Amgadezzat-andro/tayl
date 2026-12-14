@@ -66,6 +66,8 @@ module.exports = {
 
     // فحص السلامة: كل قيد أصول بكل سطوره في الأستاذ؛ سطور الأصل/المجمع/الانخفاض في كل قيد = حركات الأصول لذلك القيد؛ تحت التنفيذ = حركات المشروعات؛
     // ولا إهلاك فعال متداخل ولا أصل مستبعد بتكلفة متبقية.
+    // [v1.2.1] حسابات الأصول ليست ضمن المراقبة الصارمة: تصميم المرحلة 9 يقبل التسويات الخارجية ويعرضها منفصلة في تقرير «السجل مقابل الأستاذ»،
+    // وقيود الأصول نفسها تطابق السجل لكل قيد (FIXED_ASSETS_REGISTER_MISMATCH). مستندات الأصول لا تقابل حسابات مراقبة الدفاتر الأخرى (FIX-07).
     services.ledger.registerIntegrity(() => {
       const D = services.decimal; const problems = [];
       for (const r of db.prepare(`SELECT j.id, j.gl_number FROM fa_journals j WHERE j.gl_number IS NOT NULL AND (SELECT count(*) FROM fa_gl_lines l WHERE l.journal_id = j.id)

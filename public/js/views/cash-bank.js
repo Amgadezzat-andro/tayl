@@ -575,7 +575,16 @@ TAYL.views = TAYL.views || {};
       const s = await api.get(`${C}/settings`);
       const canAcc = app.can('treasury_accounting_settings.manage'); const canPol = app.can('treasury_settings.manage');
       const accF = (k) => ({ name: k, label: 'trs.set.' + k, type: 'combobox', source: S.account, disabled: !canAcc, value: s.accounts[k] ? cbVal(s.accounts[k], s.accountLabels[k] && s.accountLabels[k].code) : null });
-      const f1 = form({ fields: Object.keys(s.accounts).map(accF), submitKey: 'common.save', readOnly: !canAcc, async onSubmit(v) { await api.put(`${C}/settings`, { accounts: v }); toast(t('common.saved')); metaCache = null; } });
+      // [v1.2.1 FIX-05] تغيير حساب وسيط عليه بنود/أرصدة مفتوحة يتطلب نقلًا موثقًا (قيد نقل + سبب) — الخادم يرفض غير ذلك
+      const f1 = form({ fields: [...Object.keys(s.accounts).map(accF),
+        { name: 'transferBalances', label: 'trs.settings.transferBalances', type: 'checkbox', value: false, disabled: !canAcc },
+        { name: 'changeReason', label: 'trs.settings.changeReason', type: 'text', maxlength: 500, disabled: !canAcc }],
+      submitKey: 'common.save', readOnly: !canAcc, async onSubmit(v) {
+        const { transferBalances, changeReason, ...accounts } = v;
+        const r = await api.put(`${C}/settings`, { accounts, ...(transferBalances ? { transferBalances: true } : {}), ...(changeReason ? { changeReason } : {}) });
+        toast(t('common.saved') + (r.accountChanges && r.accountChanges.some((x) => x.journals.length) ? ' — ' + r.accountChanges.flatMap((x) => x.journals).join(', ') : ''));
+        metaCache = null;
+      } });
       const f2 = form({ fields: [
         { name: 'requirePaymentApproval', label: 'trs.set.requirePaymentApproval', type: 'checkbox', value: s.requirePaymentApproval, disabled: !canPol },
         { name: 'transfersInTransit', label: 'trs.set.transfersInTransit', type: 'checkbox', value: s.transfersInTransit, disabled: !canPol },
