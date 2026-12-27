@@ -680,6 +680,64 @@ TAYL.views = TAYL.views || {};
       { label: 'sal.col.debit', cls: 'num-col', render: (g) => num(g.debit, AMT) }, { label: 'sal.col.credit', cls: 'num-col', render: (g) => num(g.credit, AMT) }], rows: d.gl })) : null, historyPanel(d.history));
   }
 
+  // ════════ [v1.3.0 A1] رد الرصيد الدائن للعميل نقدًا ════════
+  TAYL.views.salRefunds = docList({ key: 'nav.salRefunds', perm: 'customer_refunds.view', path: 'refunds', view: 'salRefund', newRoute: '#/salRefund', newPerm: 'customer_refunds.create',
+    statuses: ['draft', 'posted', 'reversed', 'cancelled'], columns: [dateCol, cusCol, { label: 'sal.col.treasury', render: (d) => ltr(d.treasuryCode) },
+      { label: 'sal.col.method', render: (d) => t('sal.method.' + d.method) }, { label: 'sal.col.amount', cls: 'num-col', render: (d) => [num(d.amount, AMT), ' ', ltr(d.currency)] }] });
+  TAYL.views.salRefund = {
+    key: 'nav.salRefunds', perm: 'customer_refunds.view',
+    async render(root, app) {
+      const p = params(); const id = p.get('id');
+      const d = id ? await api.get(`${B}/refunds/${id}`) : null;
+      if (d && d.status !== 'draft') return viewRefund(root, app, d);
+      const m = await meta();
+      const preC = p.get('customerId');
+      const h = { customer: cb(S.customer, d ? { id: d.customerId, label: cus(d.customer) } : preC ? cbVal(Number(preC)) : null, 'sal.col.customer'),
+        treasury: cb(S.treasury, d ? cbVal(d.treasuryId, d.treasury && d.treasury.code) : null, 'sal.col.treasury'),
+        method: select(m.methods.map((x) => ({ value: x, label: t('sal.method.' + x) })), d ? d.method : 'cash'), pm: cb(S.method, cbVal(d && d.paymentMethodId), 'sal.paymentMethod'), date: dateIn(d ? d.refundDate : m.today),
+        reason: inp(d && d.reason, { maxlength: 500 }), reference: inp(d && d.reference, { dir: 'ltr', maxlength: 60 }), chequeNo: inp(d && d.chequeNo, { dir: 'ltr', maxlength: 40 }),
+        chequeDue: dateIn(d && d.chequeDueDate), override: inp(d && d.overrideReason, { maxlength: 500 }), notes: inp(d && d.notes, { maxlength: 1000 }) };
+      const srcBox = el('div'); let srcRows = [];
+      async function loadSources() {
+        const cid = v0(h.customer);
+        if (!cid) { fill(srcBox); return; }
+        const r = await api.get(`${B}/customers/${cid}/refundable`);
+        const pre = new Map((d ? d.lines : []).map((l) => [`${l.receiptId}|${l.creditId}|${l.returnId}`, l.amount]));
+        srcRows = r.items.map((x) => ({ x, amount: el('input', { dir: 'ltr', inputmode: 'decimal', class: 'num', 'aria-label': t('sal.col.amount'), value: pre.get(`${x.receiptId}|${x.creditId}|${x.returnId}`) || '' }) }));
+        fill(srcBox, srcRows.length ? table({ columns: [{ label: 'sal.col.kind', render: (y) => t('sal.refundSource.' + y.x.kind) }, { label: 'sal.col.number', render: (y) => ltr(y.x.number) },
+          { label: 'sal.col.date', render: (y) => ltr(y.x.date) }, { label: 'sal.col.currency', render: (y) => ltr(y.x.currency) },
+          { label: 'sal.col.refundable', cls: 'num-col', render: (y) => num(y.x.remaining, AMT) }, { label: 'sal.col.refundAmount', render: (y) => y.amount }], rows: srcRows }) : el('p', { class: 'muted', text: t('sal.noRefundable') }));
+      }
+      h.customer.input.addEventListener('change', wrap(loadSources));
+      let cur0 = d;
+      const body = () => ({ customerId: v0(h.customer), treasuryId: v0(h.treasury), refundDate: h.date.value, method: h.method.value, paymentMethodId: v0(h.pm), reason: txt(h.reason),
+        reference: txt(h.reference), chequeNo: txt(h.chequeNo), chequeDueDate: h.chequeDue.value || null, overrideReason: txt(h.override), notes: txt(h.notes),
+        lines: srcRows.filter((y) => y.amount.value.trim()).map((y) => ({ receiptId: y.x.receiptId, creditId: y.x.creditId, returnId: y.x.returnId, amount: y.amount.value.trim() })) });
+      const save = async () => { cur0 = cur0 ? await api.put(`${B}/refunds/${cur0.id}`, body()) : await api.post(`${B}/refunds`, body()); history.replaceState(null, '', '#/salRefund?id=' + cur0.id); toast(t('common.saved')); return cur0; };
+      editorShell(root, { titleKey: d ? 'sal.editRefund' : 'sal.new.refund', backHref: '#/salRefunds', intro: 'sal.help.refund',
+        head: [field('sal.col.customer', h.customer.node, true), field('sal.col.treasury', h.treasury.node, true, 'sal.treasuryHint'), field('sal.col.method', h.method, true), field('sal.paymentMethod', h.pm.node),
+          field('sal.col.date', h.date, true), field('sal.refundReason', h.reason, true), field('sal.col.reference', h.reference), field('sal.chequeNo', h.chequeNo), field('sal.chequeDue', h.chequeDue),
+          field('sal.overrideReason', h.override, false, 'sal.overrideHint'), field('sal.notes', h.notes),
+          el('div', { class: 'field full' }, el('button', { type: 'button', class: 'btn small', text: t('sal.loadRefundable'), on: { click: wrap(loadSources) } }))],
+        lines: null, extra: panel('sal.refundSources', el('p', { class: 'hint', text: t('sal.refundSourcesHint') }), srcBox),
+        actions: [{ key: 'sal.saveDraft', fn: save },
+          app.can('customer_refunds.post') ? { key: 'sal.post', cls: 'btn primary', fn: async () => { const x = await save(); if (!(await confirm(t('sal.confirmPost')))) return; await api.post(`${B}/refunds/${x.id}/post`, { idempotencyKey: ikey() }); go('#/salRefund?id=' + x.id); } } : null,
+          cur0 ? { key: 'sal.cancelDoc', cls: 'btn danger', fn: async () => { await api.post(`${B}/refunds/${cur0.id}/cancel`, {}); go('#/salRefunds'); } } : null] });
+      if (d || preC) await loadSources();
+    },
+  };
+  function viewRefund(root, app, d) {
+    fill(root, pageHead('nav.salRefunds', reverseBtn(app, 'customer_refunds.reverse', 'refunds', d), back('#/salRefunds')),
+      panel(null, facts([['sal.col.number', ltr(d.number)], ['common.status', st(d.status)], ['sal.col.customer', cus(d.customer)], ['sal.col.treasury', cus(d.treasury)], ['sal.col.date', ltr(d.refundDate)],
+        ['sal.col.method', t('sal.method.' + d.method)], ['sal.col.amount', [num(d.amount, AMT), ' ', ltr(d.currency)]], ['sal.col.totalBase', [num(d.baseAmount, AMT), ' ', ltr(d.baseCurrency)]],
+        ['sal.refundSourceBase', num(d.sourceBase, AMT)], ['sal.refundReason', d.reason], ['sal.col.reference', ltr(d.reference)], ['sal.chequeNo', ltr(d.chequeNo)], ['sal.reversalReason', d.reversalReason]])),
+      el('p', { class: 'hint', text: t('sal.refundTreasuryNote') }),
+      panel('sal.refundSources', table({ columns: [{ label: 'sal.col.number', render: (l) => ltr(l.source) }, { label: 'sal.col.amount', cls: 'num-col', render: (l) => num(l.amount, AMT) },
+        { label: 'sal.refundSourceBase', cls: 'num-col', render: (l) => num(l.sourceBase, AMT) }], rows: d.lines })),
+      d.gl.length ? panel('sal.glLines', table({ columns: [{ label: 'sal.col.account', render: (g) => el('span', null, el('code', { dir: 'ltr', text: g.accountCode }), ' ' + name({ nameAr: g.accountNameAr, nameEn: g.accountNameEn })) },
+        { label: 'sal.col.debit', cls: 'num-col', render: (g) => num(g.debit, AMT) }, { label: 'sal.col.credit', cls: 'num-col', render: (g) => num(g.credit, AMT) }], rows: d.gl })) : null, historyPanel(d.history));
+  }
+
   // ════════ من القيد إلى المستند ════════
   TAYL.views.salJournal = {
     key: 'nav.salDashboard', perm: 'sales.view',

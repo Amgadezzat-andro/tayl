@@ -27,7 +27,7 @@ test('http: health و info و modules', async (t) => {
   assert.equal(info.name, 'TAYL');
   assert.equal(info.support, '01123401333');
   assert.equal(info.tagline, 'STRATEGIC ACCOUNTING | FINANCE | COST SOLUTIONS');
-  assert.equal(info.migrations.length, 28);   // م1: 3 + م2: 7 + 0.3.1: 1 + م3: 6 + م4: 1 + م5: 1 + م6: 1 + م7: 1 + م8: 2 + م9: 1 + م10: 1 + م11: 1 + v1.2.1: 2
+  assert.equal(info.migrations.length, 32);   // م1: 3 + م2: 7 + 0.3.1: 1 + م3: 6 + م4: 1 + م5: 1 + م6: 1 + م7: 1 + م8: 2 + م9: 1 + م10: 1 + م11: 1 + v1.2.1: 2 + مراجعة 1.2.1: 1 + v1.3.0: 3
   const mods = await (await fetch(s.base + '/api/system/modules')).json();
   assert.equal(mods.roadmap.length, 27);       // م2 أضافت: العملات، شروط السداد، وحدات القياس؛ م4: الإقفال السنوي؛ م5: القوائم المالية
   assert.deepEqual(mods.roadmap.filter((r) => r.status === 'active').map((r) => r.id).sort(),
@@ -35,7 +35,7 @@ test('http: health و info و modules', async (t) => {
   // [مراجعة 1.2.0] حالة المراجعة الفعلية: قيم معتمدة فقط، والبنود بلا وحدة منفّذة = مخططة، وتاريخ المراجعة معلن
   assert.ok(mods.roadmap.every((r) => ['complete', 'partial', 'planned', 'review'].includes(r.state)), 'state');
   assert.deepEqual(mods.roadmap.filter((r) => r.state === 'planned').map((r) => r.id).sort(), ['notes', 'sales-reps']);
-  assert.equal(mods.reviewedOn, '2026-12-10');
+  assert.equal(mods.reviewedOn, '2026-12-27');
   assert.deepEqual(mods.loaded.map((m) => m.name), ['system', 'company-setup', 'security', 'fiscal-years', 'chart-accounts', 'cost-centers', 'currencies', 'treasury', 'payment-terms', 'units', 'numbering', 'journal', 'year-end', 'financial-statements', 'inventory', 'purchasing', 'cash-bank', 'fixed-assets', 'sales', 'manufacturing']);
 });
 

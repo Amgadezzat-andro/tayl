@@ -67,6 +67,13 @@ async function createApp({ config, logger, modules = MODULES }) {
   const done = migrator.migrate(db, ordered, { onApply: (m) => logger.info('migration applied', { module: m.module, id: m.id }) });
 
   const audit = createAudit(db);
+  // [v1.3.0 B3] استعادات سابقة مسجلة في data/backups/restore-log.jsonl ولم تُدقَّق بعد في هذه القاعدة → حدث تدقيق واحد لكل منها.
+  if (config.dbFile !== ':memory:') {
+    try {
+      const n = backup.recordPendingRestores(db, audit, { dir: config.backupDir, dbFile: config.dbFile });
+      if (n) logger.info('backup restore audited', { count: n });
+    } catch (e) { logger.error('restore log audit failed', { error: e.message }); }   // لا يمنع التشغيل
+  }
   const router = new Router();
   const services = {
     db, audit, config, logger, brand: BRAND, version: pkg.version,

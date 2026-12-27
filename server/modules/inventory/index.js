@@ -72,12 +72,16 @@ module.exports = {
     // [v1.2.1 FIX-07/08] حسابات مراقبة المخزون: المخزون (حساب كل حركة) وبضاعة بالطريق بين الفروع (حساب الإعداد الحالي)
     // الافتتاحي: مستند افتتاحي بلا حساب مقابل (حركة بلا قيد) + قيد افتتاحي على حساب المخزون (تصميم المرحلة 6) ⇒ الدفتر يشمل كل الحركات ذات الحساب
     services.ledger.registerControl({ key: 'inventory', label: { ar: 'المخزون', en: 'Inventory' }, allowOpening: true,
+      // [v1.2.1 مراجعة] سؤال مفهرس لحساب واحد (inv_moves_account — inventory/0003) بدل DISTINCT على كل الحركات في كل مستند
+      includes: (a) => !!db.prepare(`SELECT 1 FROM inv_settings WHERE inventory_account_id = ? UNION ALL SELECT 1 FROM inv_groups WHERE inventory_account_id = ?
+        UNION ALL SELECT 1 FROM inv_items WHERE inventory_account_id = ? UNION ALL SELECT 1 FROM inv_moves WHERE inventory_account_id = ? LIMIT 1`).get(a, a, a, a),
       accounts: () => [...new Set(db.prepare(`SELECT DISTINCT inventory_account_id a FROM inv_moves UNION SELECT inventory_account_id FROM inv_settings
         UNION SELECT inventory_account_id FROM inv_groups UNION SELECT inventory_account_id FROM inv_items`).all().map((r) => r.a).filter(Boolean))],
       subledger: () => db.prepare(`SELECT branch_id, inventory_account_id a, dec_sum(CASE WHEN direction = 'in' OR value = '0' THEN value ELSE '-' || value END) v FROM inv_moves WHERE inventory_account_id IS NOT NULL
         GROUP BY branch_id, inventory_account_id`).all().map((r) => ({ branchId: r.branch_id, accountId: r.a, amount: r.v })) });
     // (سطور قيود المخزون تحفظ حسابها، فتُنسب لحسابها نفسه — تغيير الإعداد لاحقًا لا ينشئ فرقًا وهميًا)
     services.ledger.registerControl({ key: 'inventory_transit', label: { ar: 'بضاعة بالطريق', en: 'Goods in transit' },
+      includes: (a) => masters.transitAccount() === a || !!db.prepare("SELECT 1 FROM inv_gl_lines WHERE role = 'transit' AND account_id = ? LIMIT 1").get(a),
       accounts: () => [...new Set([masters.transitAccount(), ...db.prepare("SELECT DISTINCT account_id a FROM inv_gl_lines WHERE role = 'transit'").all().map((r) => r.a)].filter(Boolean))],
       subledger: () => db.prepare("SELECT d.branch_id, l.account_id a, dec_sum(l.debit) dr, dec_sum(l.credit) cr FROM inv_gl_lines l JOIN inv_documents d ON d.id = l.doc_id WHERE l.role = 'transit' GROUP BY d.branch_id, l.account_id").all()
         .map((r) => ({ branchId: r.branch_id, accountId: r.a, amount: services.decimal.canonical(services.decimal.sub(r.dr, r.cr)) })) });

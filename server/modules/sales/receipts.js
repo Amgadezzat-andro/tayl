@@ -28,14 +28,19 @@ function createReceipts(services, C, X) {
 
   // ── أرصدة المصادر والتسويات ──
   const settled = (col, id) => db.prepare(`SELECT dec_sum(amount) a FROM sal_settlements WHERE ${col} = ? AND reversed = 0`).get(id).a || '0';
-  /** المتبقي غير المخصص من مصدر دائن (سند تحصيل، إشعار دائن، مردود). */
+  /** [v1.3.0 A1] المردود نقدًا للعميل من مصدر دائن (سطور رد مرحّلة غير معكوسة) — بالعملة الأصلية والأساسية. */
+  const refunded = (col, id) => db.prepare(`SELECT dec_sum(l.amount) a, dec_sum(l.source_base) b FROM sal_refund_lines l JOIN sal_refunds f ON f.id = l.refund_id
+    WHERE l.${col} = ? AND f.status = 'posted'`).get(id);
+  /** المتبقي غير المخصص من مصدر دائن (سند تحصيل، إشعار دائن، مردود) — بعد التخصيصات والردود النقدية. */
   function sourceRemaining({ receiptId, creditId, returnId }) {
-    if (receiptId) { const r = row(receiptId); return r && r.status === 'posted' ? D.canonical(D.sub(r.amount, settled('receipt_id', receiptId))) : '0'; }
-    if (creditId) { const i = db.prepare('SELECT * FROM sal_invoices WHERE id = ?').get(creditId); return i && i.status === 'posted' ? D.canonical(D.sub(i.total, settled('credit_id', creditId))) : '0'; }
+    const used = (col, id) => D.add(settled(col, id), refunded(col, id).a || '0');
+    if (receiptId) { const r = row(receiptId); return r && r.status === 'posted' ? D.canonical(D.sub(r.amount, used('receipt_id', receiptId))) : '0'; }
+    if (creditId) { const i = db.prepare('SELECT * FROM sal_invoices WHERE id = ?').get(creditId); return i && i.status === 'posted' ? D.canonical(D.sub(i.total, used('credit_id', creditId))) : '0'; }
     const r = db.prepare('SELECT * FROM sal_returns WHERE id = ?').get(returnId);
-    return r && r.status === 'posted' ? D.canonical(D.sub(r.total, settled('return_id', returnId))) : '0';
+    return r && r.status === 'posted' ? D.canonical(D.sub(r.total, used('return_id', returnId))) : '0';
   }
-  const sourceBaseRemaining = (src, total, baseTotal, col, id) => D.canonical(D.sub(baseTotal, db.prepare(`SELECT dec_sum(source_base) a FROM sal_settlements WHERE ${col} = ? AND reversed = 0`).get(id).a || '0'));
+  const sourceBaseRemaining = (src, total, baseTotal, col, id) => D.canonical(D.sub(D.sub(baseTotal, db.prepare(`SELECT dec_sum(source_base) a FROM sal_settlements WHERE ${col} = ? AND reversed = 0`).get(id).a || '0'),
+    refunded(col, id).b || '0'));
   function settlementsOf({ invoiceId, receiptId, creditId, returnId }) {
     const [col, id] = invoiceId ? ['invoice_id', invoiceId] : receiptId ? ['receipt_id', receiptId] : creditId ? ['credit_id', creditId] : ['return_id', returnId];
     return db.prepare(`SELECT s.*, i.number invoice_number, r.number receipt_number, cn.number credit_number, rt.number return_number, j.gl_number FROM sal_settlements s
@@ -117,6 +122,9 @@ function createReceipts(services, C, X) {
   }
   function unapplySource(ctx, { receiptId, creditId, returnId, reason, date }) {
     const col = receiptId ? 'receipt_id' : creditId ? 'credit_id' : 'return_id';
+    // [v1.3.0 A1] لا عكس لمصدر رُدّ منه مبلغ نقدًا (وإلا بقي رد بلا مصدر): يُعكس الرد أولًا
+    const rf = db.prepare(`SELECT f.number FROM sal_refund_lines l JOIN sal_refunds f ON f.id = l.refund_id WHERE l.${col} = ? AND f.status = 'posted' LIMIT 1`).get(receiptId || creditId || returnId);
+    if (rf) fail(409, 'SOURCE_HAS_REFUNDS', 'رُدّ من هذا الرصيد مبلغ للعميل نقدًا؛ اعكس مستند الرد أولًا', { refund: rf.number });
     for (const s of db.prepare(`SELECT id FROM sal_settlements WHERE ${col} = ? AND reversed = 0`).all(receiptId || creditId || returnId)) unsettle(ctx, s.id, { reason, date });
   }
 
@@ -367,7 +375,8 @@ function createReceipts(services, C, X) {
   }
 
   return { create: (ctx, b) => { need(ctx, 'customer_receipts.create'); return save(ctx, null, b); }, update: (ctx, id, b) => { need(ctx, 'customer_receipts.create'); return save(ctx, id, b); },
-    cancel, post, allocate, applyCredit, unapply, reverse, reverseInternal, cashForInvoice, autoApply, unapplySource, sourceRemaining, settlementsOf, onCheque, counterGuard, get, list, visible, METHODS };
+    cancel, post, allocate, applyCredit, unapply, reverse, reverseInternal, cashForInvoice, autoApply, unapplySource, sourceRemaining, settlementsOf, onCheque, counterGuard, get, list, visible, METHODS,
+    srcOf, sourceBaseRemaining, treasuryOf };
 }
 
 module.exports = { createReceipts };

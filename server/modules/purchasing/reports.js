@@ -189,6 +189,20 @@ function createReports(services, C, M) {
       FROM pur_invoices i JOIN pur_suppliers s ON s.id = i.supplier_id JOIN currencies c ON c.id = i.currency_id WHERE ${w.join(' AND ')} ORDER BY i.due_date, i.id`).all(asOf, asOf, ...p)
       .map((i) => ({ ...i, open: D.canonical(D.sub(i.total, i.paid || '0')), openBase: D.canonical(D.sub(i.base_total, i.paid_base || '0')) })).filter((i) => D.gt(i.open, '0'));
   }
+  /**
+   * B7 — تقسيم رصيد الفاتورة المفتوح على أقساط شرط السداد المحفوظ فيها (المسدَّد والخصم يُخصمان من الأقدم أولًا)، لكل قسط تاريخ استحقاقه.
+   * بلا شرط، أو قسط واحد، أو تاريخ استحقاق يدوي لا يطابق أطول قسط من تاريخ الفاتورة → بند واحد بتاريخ استحقاق الفاتورة. المجموع = المفتوح بالضبط.
+   */
+  function partsOf(i) {
+    const one = [{ due: i.due_date, open: i.open, openBase: i.openBase, installment: null }];
+    if (!i.due_date || !i.payment_snapshot) return one;
+    let snap; try { snap = JSON.parse(i.payment_snapshot); } catch { return one; }
+    const split = services.paymentTerms.openInstallments(snap, { dueDate: i.due_date, bases: [i.invoice_date],
+      parts: [{ total: i.total, paid: i.paid || '0', currency: i.cur }, { total: i.base_total, paid: i.paid_base || '0', currency: C.base().code }] });
+    if (!split) return one;
+    const out = split.filter((x) => !D.isZero(x.open[0]) || !D.isZero(x.open[1])).map((x) => ({ due: x.dueDate, open: x.open[0], openBase: x.open[1], installment: `${x.no}/${x.count}` }));
+    return out.length ? out : one;
+  }
   function aging(ctx, q) {
     const asOf = dateQ(q.asOf, 'asOf') || C.today();
     const buckets = C.settings().aging_buckets.split(',').map(Number);
@@ -196,12 +210,12 @@ function createReports(services, C, M) {
     const bucketOf = (due) => { const dd = daysBetween(due || asOf, asOf); if (dd <= 0) return 'current'; const i = buckets.findIndex((b) => dd <= b); return i < 0 ? 'over' : `b${i}`; };
     const detail = q.detail === '1';
     const by = new Map(); const rows = [];
-    for (const i of openItems(ctx, q, asOf)) {
-      const b = bucketOf(i.due_date);
-      if (detail) { rows.push({ supplier: i.s_code, supplierName: nm(i), number: i.number, date: i.invoice_date, due: i.due_date, currency: i.cur, open: i.open, openBase: i.openBase, bucket: b, days: Math.max(daysBetween(i.due_date, asOf), 0), doc: { type: 'invoice', id: i.id } }); continue; }
+    for (const i of openItems(ctx, q, asOf)) for (const pt of partsOf(i)) {
+      const b = bucketOf(pt.due);
+      if (detail) { rows.push({ supplier: i.s_code, supplierName: nm(i), number: i.number, date: i.invoice_date, due: pt.due, currency: i.cur, open: pt.open, openBase: pt.openBase, bucket: b, days: Math.max(daysBetween(pt.due, asOf), 0), installment: pt.installment, doc: { type: 'invoice', id: i.id } }); continue; }
       const k = `${i.supplier_id}`;
       const c = by.get(k) || { supplier: i.s_code, supplierName: nm(i), total: '0', ...Object.fromEntries(labels.map((l) => [l, '0'])) };
-      c[b] = D.canonical(D.add(c[b], i.openBase)); c.total = D.canonical(D.add(c.total, i.openBase));
+      c[b] = D.canonical(D.add(c[b], pt.openBase)); c.total = D.canonical(D.add(c.total, pt.openBase));
       by.set(k, c);
     }
     const bucketCols = labels.map((l, i) => ({ key: l, label: l === 'current' ? 'pur.col.notDue' : l === 'over' ? 'pur.col.over' : 'pur.col.bucket', labelArgs: l === 'over' ? { d: buckets[buckets.length - 1] } : l === 'current' ? {} : { from: i === 1 ? 1 : buckets[i - 2] + 1, to: buckets[i - 1] }, type: 'amount' }));
@@ -211,8 +225,9 @@ function createReports(services, C, M) {
   }
   function due(ctx, q) {
     const asOf = C.today(); const soon = C.addDays(asOf, C.settings().due_soon_days);
-    const rows = openItems(ctx, q, asOf).map((i) => ({ number: i.number, supplier: i.s_code, supplierName: nm(i), supplierInvoiceNo: i.supplier_invoice_no, date: i.invoice_date, due: i.due_date, currency: i.cur,
-      open: i.open, openBase: i.openBase, state: i.due_date < asOf ? 'overdue' : i.due_date <= soon ? 'due_soon' : 'not_due', days: daysBetween(asOf, i.due_date), doc: { type: 'invoice', id: i.id } }))
+    // B7: سطر لكل قسط مفتوح (الفاتورة بلا أقساط تبقى سطرًا واحدًا)
+    const rows = openItems(ctx, q, asOf).flatMap((i) => partsOf(i).map((pt) => ({ number: i.number, supplier: i.s_code, supplierName: nm(i), supplierInvoiceNo: i.supplier_invoice_no, date: i.invoice_date, due: pt.due, currency: i.cur,
+      open: pt.open, openBase: pt.openBase, state: pt.due < asOf ? 'overdue' : pt.due <= soon ? 'due_soon' : 'not_due', days: daysBetween(asOf, pt.due), installment: pt.installment, doc: { type: 'invoice', id: i.id } })))
       .filter((r) => !q.state || r.state === q.state);
     return { columns: [col('number'), col('supplier'), col('supplierName'), col('supplierInvoiceNo'), col('date', 'date'), col('due', 'date'), col('days', 'int'), col('state', 'text', { i18n: 'pur.due.' }), col('currency'), col('open', 'fc'), col('openBase', 'amount')],
       rows, totals: { openBase: sum(rows, 'openBase') } };
@@ -310,7 +325,8 @@ function createReports(services, C, M) {
     const accs = new Set([...sub.map((r) => r.account_id), s.ap_account_id, s.advance_account_id,
       ...db.prepare('SELECT ap_account_id a FROM pur_supplier_groups UNION SELECT advance_account_id FROM pur_supplier_groups UNION SELECT ap_account_id FROM pur_suppliers UNION SELECT advance_account_id FROM pur_suppliers').all().map((r) => r.a)].filter(Boolean));
     // قيود المشتريات = مصدر purchasing + مستندات المخزون الصادرة من المشتريات؛ وغيرها (قيود يدوية/مخزون مباشر) يُعرض منفصلًا للمراجعة
-    const PUR = "(g.source_type = 'purchasing' OR (g.source_type = 'inventory' AND (SELECT source_module FROM inv_documents WHERE id = g.source_id) = 'purchases'))";
+    const PUR = `(g.source_type = 'purchasing' OR (g.source_type = 'inventory' AND (SELECT source_module FROM inv_documents WHERE id = g.source_id) = 'purchases')
+      OR (g.source_type = 'treasury' AND EXISTS (SELECT 1 FROM pur_ap_entries x WHERE x.gl_source = 'treasury' AND x.journal_id = g.source_id AND x.account_id = g.account_id)))`;   // [v1.3.0 A1] الاستردادات
     const glRows = (ids) => (ids.length ? db.prepare(`SELECT g.branch_id, g.account_id, ${PUR} pur, dec_sum(g.debit) d, dec_sum(g.credit) c FROM gl_entries g WHERE ${gf.sql} AND g.posting_date <= ? AND g.source_type <> 'carry_forward'
       AND g.account_id IN (${ids.map(() => '?').join(',')}) GROUP BY g.branch_id, g.account_id, pur`).all(...gf.params, asOf, ...ids) : []);
     const gl = glRows([...accs, ...(s.grni_account_id ? [s.grni_account_id] : [])]);
@@ -396,6 +412,7 @@ function createReports(services, C, M) {
     const b1 = bf('r.branch_id'); const b2 = bf('o.branch_id'); const s2 = sf('o.supplier_id'); const b3 = bf('i.branch_id'); const s3 = sf('i.supplier_id');
     const items = openItems(ctx, q, today);
     const soon = C.addDays(today, C.settings().due_soon_days);
+    const parts = items.flatMap((i) => partsOf(i).map((pt) => ({ id: i.id, pt })));
     const apBal = db.prepare(`SELECT dec_sum(e.credit) c, dec_sum(e.debit) d FROM pur_ap_entries e WHERE ${bf('e.branch_id').sql} AND e.ledger = 'ap' AND ${sf('e.supplier_id').sql}`).get(...bf('e.branch_id').params, ...sf('e.supplier_id').params);
     const advRows = advances(ctx, q).rows;
     const grni = db.prepare(`SELECT dec_sum(m.value) v FROM pur_grni_moves m JOIN pur_receipt_lines rl ON rl.id = m.receipt_line_id JOIN pur_receipts r ON r.id = rl.receipt_id WHERE ${b1.sql}`).get(...b1.params).v || '0';
@@ -413,8 +430,9 @@ function createReports(services, C, M) {
       draftInvoices: cnt(`SELECT count(*) n FROM pur_invoices i WHERE ${b3.sql} AND ${s3.sql} AND i.status = 'draft'`, ...b3.params, ...s3.params),
       ...(canMoney ? {
         commitments: sum(open, 'remainingBase'), apBalance: D.canonical(D.sub(apBal.c || '0', apBal.d || '0')),
-        overdue: sum(items.filter((i) => i.due_date < today), 'openBase'), overdueCount: items.filter((i) => i.due_date < today).length,
-        dueSoon: sum(items.filter((i) => i.due_date >= today && i.due_date <= soon), 'openBase'), dueSoonCount: items.filter((i) => i.due_date >= today && i.due_date <= soon).length,
+        // B7: بالأقساط — المبلغ مجموع الأقساط في الحالة، والعدد عدد الفواتير التي لها قسط فيها
+        overdue: sum(parts.filter((x) => x.pt.due < today).map((x) => x.pt).concat([{ openBase: '0' }]), 'openBase'), overdueCount: new Set(parts.filter((x) => x.pt.due < today).map((x) => x.id)).size,
+        dueSoon: sum(parts.filter((x) => x.pt.due >= today && x.pt.due <= soon).map((x) => x.pt).concat([{ openBase: '0' }]), 'openBase'), dueSoonCount: new Set(parts.filter((x) => x.pt.due >= today && x.pt.due <= soon).map((x) => x.id)).size,
         advances: sum(advRows, 'remainingBase'), grni: D.canonical(grni), paymentsThisMonth: D.canonical(pays),
       } : {}),
     };

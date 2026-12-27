@@ -673,6 +673,67 @@ TAYL.views = TAYL.views || {};
   }
 
   // ════════ سند الصرف ════════
+  // ════════ [v1.3.0 A1] استرداد نقدية من المورد ════════
+  TAYL.views.purRefunds = docList({ key: 'nav.purRefunds', perm: 'purchasing_refunds.view', path: 'refunds', view: 'purRefund', statusPrefix: 'pur.status.', statuses: ['draft', 'posted', 'reversed', 'cancelled'],
+    newRoute: '#/purRefund', newPerm: 'purchasing_refunds.create',
+    columns: [{ label: 'pur.col.date', render: (d) => ltr(d.refundDate) }, supCol, { label: 'pur.col.treasury', render: (d) => ltr(d.treasuryCode) }, { label: 'pur.col.reference', render: (d) => ltr(d.reference) },
+      { label: 'pur.col.amount', cls: 'num-col', render: (d) => [num(d.amount, AMT), ' ', ltr(d.currency)] }] });
+  TAYL.views.purRefund = {
+    key: 'nav.purRefunds', perm: 'purchasing_refunds.view',
+    async render(root, app) {
+      const p = params(); const id = p.get('id');
+      const d = id ? await api.get(`${B}/refunds/${id}`) : null;
+      if (d && d.status !== 'draft') return viewRefund(root, app, d);
+      const m = await meta();
+      const preSup = p.get('supplierId');
+      const METHODS = ['cash', 'transfer', 'cheque', 'deposit', 'card', 'other'];
+      const h = { supplier: cb(S.supplier, d ? { id: d.supplierId, label: sup(d.supplier) } : preSup ? cbVal(Number(preSup)) : null, 'pur.col.supplier'),
+        treasury: cb(S.treasury, d ? { id: d.treasuryId, label: sup(d.treasury) } : null, 'pur.col.treasury'),
+        method: el('select', { 'aria-label': t('pur.refundMethod') }, METHODS.map((x) => el('option', { value: x, text: t('pur.refundMethodOpt.' + x) }))),
+        pm: cb(S.method, cbVal(d && d.paymentMethodId), 'pur.paymentMethod'), date: dateIn(d ? d.refundDate : m.today), reason: inp(d && d.reason, { maxlength: 500 }),
+        reference: inp(d && d.reference, { dir: 'ltr', maxlength: 60 }), chequeNo: inp(d && d.chequeNo, { dir: 'ltr', maxlength: 40 }), chequeBank: inp(d && d.chequeBank, { maxlength: 120 }),
+        chequeDue: dateIn(d && d.chequeDueDate), override: inp(d && d.overrideReason, { maxlength: 500 }), notes: inp(d && d.notes, { maxlength: 1000 }) };
+      h.method.value = d ? d.method : 'cash';
+      const srcBox = el('div'); let srcRows = [];
+      async function loadSources() {
+        const sid = v0(h.supplier);
+        if (!sid) { fill(srcBox); return; }
+        const r = await api.get(`${B}/suppliers/${sid}/refundable`);
+        const pre = new Map((d ? d.lines : []).map((l) => [`${l.paymentId}|${l.creditId}`, l.amount]));
+        srcRows = r.items.map((x) => ({ x, amount: el('input', { dir: 'ltr', inputmode: 'decimal', class: 'num', 'aria-label': t('pur.col.amount'), value: pre.get(`${x.paymentId}|${x.creditId}`) || '' }) }));
+        fill(srcBox, srcRows.length ? table({ columns: [{ label: 'pur.col.kind', render: (y) => t('pur.refundSource.' + y.x.kind) }, { label: 'pur.col.number', render: (y) => ltr(y.x.number) },
+          { label: 'pur.col.date', render: (y) => ltr(y.x.date) }, { label: 'pur.col.currency', render: (y) => ltr(y.x.currency) },
+          { label: 'pur.col.refundable', cls: 'num-col', render: (y) => num(y.x.remaining, AMT) }, { label: 'pur.col.refundAmount', render: (y) => y.amount }], rows: srcRows }) : el('p', { class: 'muted', text: t('pur.noRefundable') }));
+      }
+      h.supplier.input.addEventListener('change', wrap(loadSources));
+      let cur0 = d;
+      const body = () => ({ supplierId: v0(h.supplier), treasuryId: v0(h.treasury), refundDate: h.date.value, method: h.method.value, paymentMethodId: v0(h.pm), reason: txt(h.reason),
+        reference: txt(h.reference), chequeNo: txt(h.chequeNo), chequeBank: txt(h.chequeBank), chequeDueDate: h.chequeDue.value || null, overrideReason: txt(h.override), notes: txt(h.notes),
+        lines: srcRows.filter((y) => y.amount.value.trim()).map((y) => ({ paymentId: y.x.paymentId, creditId: y.x.creditId, amount: y.amount.value.trim() })) });
+      const save = async () => { cur0 = cur0 ? await api.put(`${B}/refunds/${cur0.id}`, body()) : await api.post(`${B}/refunds`, body()); history.replaceState(null, '', '#/purRefund?id=' + cur0.id); toast(t('common.saved')); return cur0; };
+      editorShell(root, { titleKey: d ? 'pur.editRefund' : 'pur.new.refund', backHref: '#/purRefunds', intro: 'pur.help.refund',
+        head: [field('pur.col.supplier', h.supplier.node, true), field('pur.col.treasury', h.treasury.node, true, 'pur.treasuryHint'), field('pur.refundMethod', h.method, true), field('pur.paymentMethod', h.pm.node),
+          field('pur.col.date', h.date, true), field('pur.refundReason', h.reason, true), field('pur.col.reference', h.reference), field('pur.chequeNo', h.chequeNo), field('pur.chequeBank', h.chequeBank),
+          field('pur.chequeDue', h.chequeDue), field('pur.overrideReason', h.override), field('pur.notes', h.notes),
+          el('div', { class: 'field full' }, el('button', { type: 'button', class: 'btn small', text: t('pur.loadRefundable'), on: { click: wrap(loadSources) } }))],
+        lines: null, extra: panel('pur.refundSources', el('p', { class: 'hint', text: t('pur.refundSourcesHint') }), srcBox),
+        actions: [{ key: 'pur.saveDraft', fn: save },
+          app.can('purchasing_refunds.post') ? { key: 'pur.post', cls: 'btn primary', fn: async () => { const x = await save(); if (!(await confirm(t('pur.confirmPost')))) return; await api.post(`${B}/refunds/${x.id}/post`, { idempotencyKey: ikey() }); go('#/purRefund?id=' + x.id); } } : null,
+          cur0 ? { key: 'pur.cancelDoc', cls: 'btn danger', fn: async () => { await api.post(`${B}/refunds/${cur0.id}/cancel`, {}); go('#/purRefunds'); } } : null] });
+      if (d || preSup) await loadSources();
+    },
+  };
+  function viewRefund(root, app, d) {
+    fill(root, pageHead('nav.purRefunds', reverseBtn(app, 'purchasing_refunds.reverse', 'refunds', d), el('a', { class: 'btn small', href: '#/purRefunds', text: t('pur.backToList') })),
+      panel(null, facts([['pur.col.number', ltr(d.number)], ['common.status', st('pur.status.', d.status)], ['pur.col.supplier', sup(d.supplier)], ['pur.col.treasury', sup(d.treasury)], ['pur.col.date', ltr(d.refundDate)],
+        ['pur.refundMethod', t('pur.refundMethodOpt.' + d.method)], ['pur.col.amount', [num(d.amount, AMT), ' ', ltr(d.currency)]], ['pur.col.totalBase', [num(d.baseAmount, AMT), ' ', ltr(d.baseCurrency)]],
+        ['pur.refundSourceBase', num(d.sourceBase, AMT)], ['pur.refundReason', d.reason], ['pur.col.reference', ltr(d.reference)], ['pur.chequeNo', ltr(d.chequeNo)], ['pur.reversalReason', d.reversalReason]])),
+      el('p', { class: 'hint', text: t('pur.refundTreasuryNote') }),
+      panel('pur.refundSources', table({ columns: [{ label: 'pur.col.number', render: (l) => ltr(l.source) }, { label: 'pur.col.amount', cls: 'num-col', render: (l) => num(l.amount, AMT) },
+        { label: 'pur.refundSourceBase', cls: 'num-col', render: (l) => num(l.sourceBase, AMT) }], rows: d.lines })),
+      d.gl.length ? panel('pur.glLines', glTable(d.gl)) : null);
+  }
+
   TAYL.views.purPayment = {
     key: 'nav.purPayments', perm: 'purchasing_payments.view',
     async render(root, app) {
@@ -685,7 +746,8 @@ TAYL.views = TAYL.views || {};
       const h = { supplier: cb(S.supplier, d ? { id: d.supplierId, label: sup(d.supplier) } : preSup ? cbVal(Number(preSup)) : null, 'pur.col.supplier'),
         branchId: select(brs.map((b) => ({ value: String(b.id), label: `${b.code} — ${name(b)}` })), d ? d.branchId : curB), treasury: cb(S.treasury, d ? { id: d.treasuryId, label: sup(d.treasury) } : null, 'pur.col.treasury'),
         method: cb(S.method, cbVal(d && d.paymentMethodId), 'pur.paymentMethod'), payDate: dateIn(d ? d.payDate : m.today), amount: inp(d && d.amount, { dir: 'ltr', inputmode: 'decimal' }),
-        reference: inp(d && d.reference, { dir: 'ltr', maxlength: 60 }), advanceReason: inp(d && d.advanceReason, { maxlength: 500 }), rate: inp('', { dir: 'ltr', inputmode: 'decimal' }), rateReason: inp('', { maxlength: 300 }) };
+        reference: inp(d && d.reference, { dir: 'ltr', maxlength: 60 }), advanceReason: inp(d && d.advanceReason, { maxlength: 500 }), rate: inp('', { dir: 'ltr', inputmode: 'decimal' }), rateReason: inp('', { maxlength: 300 }),
+        chequeNo: inp(d && d.chequeNo, { dir: 'ltr', maxlength: 40 }), chequeBank: inp(d && d.chequeBank, { maxlength: 120 }), chequeDue: dateIn(d && d.chequeDueDate) };
       const allocBox = el('div'); let allocRows = [];
       async function loadOpen() {
         const sid = v0(h.supplier);
@@ -703,11 +765,13 @@ TAYL.views = TAYL.views || {};
       let cur0 = d;
       const body = () => ({ supplierId: v0(h.supplier), branchId: Number(h.branchId.value), treasuryId: v0(h.treasury), paymentMethodId: v0(h.method), payDate: h.payDate.value, amount: txt(h.amount),
         reference: txt(h.reference), advanceReason: txt(h.advanceReason), ...(txt(h.rate) ? { rate: txt(h.rate), rateReason: txt(h.rateReason) } : {}),
+        chequeNo: txt(h.chequeNo), chequeBank: txt(h.chequeBank), chequeDueDate: h.chequeDue.value || null,
         allocations: allocRows.filter((y) => y.amount.value.trim() || y.discount.value.trim()).map((y) => ({ invoiceId: y.x.id, amount: y.amount.value.trim() || '0', discount: y.discount.value.trim() || '0' })) });
       const save = async () => { cur0 = cur0 ? await api.put(`${B}/payments/${cur0.id}`, body()) : await api.post(`${B}/payments`, body()); history.replaceState(null, '', '#/purPayment?id=' + cur0.id); toast(t('common.saved')); return cur0; };
       editorShell(root, { titleKey: d ? 'pur.editPayment' : 'pur.new.payment', backHref: '#/purPayments', intro: 'pur.help.payment',
         head: [field('pur.col.supplier', h.supplier.node, true), field('pur.col.branch', h.branchId, true), field('pur.col.treasury', h.treasury.node, true, 'pur.treasuryHint'), field('pur.paymentMethod', h.method.node),
           field('pur.col.date', h.payDate, true), field('pur.col.amount', h.amount, true), field('pur.col.reference', h.reference, false, 'pur.referenceHint'), field('pur.advanceReason', h.advanceReason, false, 'pur.advanceHint'),
+          field('pur.chequeNo', h.chequeNo, false, 'pur.chequePaymentHint'), field('pur.chequeBank', h.chequeBank), field('pur.chequeDue', h.chequeDue),
           app.can('purchasing.override_rate') ? [field('pur.manualRate', h.rate), field('pur.rateReason', h.rateReason)] : null,
           el('div', { class: 'field full' }, el('button', { type: 'button', class: 'btn small', text: t('pur.loadOpen'), on: { click: wrap(loadOpen) } }))],
         lines: null, extra: panel('pur.allocations', allocBox),
@@ -729,6 +793,8 @@ TAYL.views = TAYL.views || {};
     panel(null, facts([['pur.col.number', ltr(d.number)], ['common.status', st('pur.status.', d.status)], ['pur.col.supplier', sup(d.supplier)], ['pur.col.treasury', sup(d.treasury)], ['pur.col.date', ltr(d.payDate)],
       ['pur.col.amount', [num(d.amount, AMT), ' ', ltr(d.currency)]], ['pur.currency', ltr(`${d.currency} @ ${d.rate}`)], ['pur.col.totalBase', [num(d.baseAmount, AMT), ' ', ltr(d.baseCurrency)]],
       ['pur.col.advance', num(d.advanceAmount, AMT)], ['pur.advanceRemaining', num(d.advanceRemaining, AMT)], ['pur.advanceReason', d.advanceReason], ['pur.col.reference', ltr(d.reference)],
+      ...(d.chequeNo ? [['pur.chequeNo', ltr(d.chequeNo)], ['pur.chequeBank', d.chequeBank], ['pur.chequeDue', ltr(d.chequeDueDate)], ['pur.chequeVoucher', ltr(d.voucherNumber)],
+        ['pur.chequeStatus', d.cheque ? t('trs.cheque.' + d.cheque.status) : null]] : []),
       ['pur.glNumber', ltr(d.glNumber)], ['pur.reversalGl', ltr(d.reversalGlNumber)], ['pur.reversalReason', d.reversalReason]])),
     panel('pur.settlements', table({ columns: [{ label: 'pur.col.kind', render: (x) => t('pur.set.' + x.kind) }, { label: 'pur.col.date', render: (x) => ltr(x.date) },
       { label: 'pur.col.number', render: (x) => el('a', { href: '#/purInvoice?id=' + x.invoiceId, dir: 'ltr', text: x.invoiceNumber }) }, { label: 'pur.col.amount', cls: 'num-col', render: (x) => num(x.amount, AMT) },

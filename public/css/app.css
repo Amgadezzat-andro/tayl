@@ -358,3 +358,41 @@ table.compact td, table.compact th { padding: 4px 8px; }
 .sal-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .sal-bar-track { block-size: 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; }
 .sal-bar-fill { display: block; block-size: 100%; background: var(--navy-2); }
+
+/* ── v1.3.0 B1: القالب الرسمي لطباعة المستندات التجارية (فاتورة/إشعار/مردود) — داخل منطقة الطباعة فقط ── */
+@page { size: A4; margin: 12mm; }
+.pd { color: #000; font-size: 10pt; line-height: 1.45; }
+.pd h2 { font-size: 10.5pt; margin: 0 0 4px; padding-bottom: 2px; border-bottom: 1px solid #999; }
+.pd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 8px; border-bottom: 2px solid #14284b; margin-bottom: 10px; }
+.pd-co { flex: 1 1 auto; }
+.pd-co-name { font-size: 15pt; font-weight: 700; color: #14284b; }
+.pd-co-alt { font-size: 11pt; font-weight: 600; color: #333; }
+.pd-co-line { margin: 2px 0; white-space: pre-line; }
+.pd-brand { flex: 0 0 auto; text-align: end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.pd-logo { max-height: 22mm; max-width: 50mm; object-fit: contain; }
+.pd .pd-title { font-size: 16pt; margin: 0; color: #14284b; }
+.pd-status { font-size: 9pt; border: 1px solid #999; padding: 1px 8px; border-radius: 10px; }
+.pd-draft { border-color: #a32626; color: #a32626; font-weight: 700; }
+.pd-kv { display: flex; gap: 6px; margin: 1px 0; }
+.pd-k { color: #444; min-width: 9em; }
+.pd-k::after { content: ':'; }
+.pd-v { font-weight: 600; white-space: pre-line; }
+.pd-boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.pd-box { border: 1px solid #bbb; border-radius: 4px; padding: 6px 8px; break-inside: avoid; }
+.pd-party-name { font-weight: 700; font-size: 11pt; margin-bottom: 2px; }
+.pd table { width: 100%; border-collapse: collapse; }
+.pd th, .pd td { border: 1px solid #999; padding: 3px 6px; text-align: start; vertical-align: top; }
+.pd thead th { background: #eef1f6; font-weight: 700; }
+.pd td.num, .pd th.num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pd-lines { margin-bottom: 10px; }
+.pd-lines tr { break-inside: avoid; }
+.pd-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; break-inside: avoid; }
+.pd-totals th { width: 50%; font-weight: 600; background: #f6f7f9; }
+.pd-grand th, .pd-grand td { font-weight: 700; font-size: 11pt; background: #f6efdd; }
+.pd-notes { margin-top: 10px; break-inside: avoid; }
+.pd-notes p { margin: 2px 0; white-space: pre-line; }
+.pd-signs { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 28px; break-inside: avoid; }
+.pd-sign { border-top: 1px solid #000; padding-top: 4px; text-align: center; }
+.pd-foot { margin-top: 14px; border-top: 1px solid #bbb; padding-top: 4px; font-size: 8.5pt; color: #444; text-align: center; }
+.pd-foot p { margin: 1px 0; white-space: pre-line; }
+@media print { body.printing, body.printing .print-area { background: #fff; } .pd thead th, .pd-grand th, .pd-grand td, .pd-totals th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }

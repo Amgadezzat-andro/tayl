@@ -30,6 +30,7 @@ function createVouchers(services, B) {
   // وحراس الحساب المقابل (يمنعون سندًا عامًا على حساب مراقبة لوحدة فرعية)، ومستمعو أحداث الشيكات (رفض/ارتداد يعيد فتح رصيد العميل).
   const counterGuards = [];
   const chequeListeners = [];
+  const reverseGuards = [];   // [v1.3.0 B6] حراس العكس المباشر: سند داخلي لوحدة أخرى يُعكس من مستندها لا من الخزينة
   const needIf = (ctx, opts, p) => { if (!opts.internal) need(ctx, p); };
 
   function parse(body, partial) {
@@ -66,7 +67,7 @@ function createVouchers(services, B) {
       if (!s || !services.purchasing.common.supplierVisible(ctx, s)) throw field('supplierId', 'NOT_FOUND');
       if (v.party_type !== 'supplier') throw field('partyType', 'SUPPLIER_EXPECTED');
       // دفعات الموردين على الفواتير تمر عبر سند دفعة المورد (بالتخصيصات) لا عبر الصرف العام
-      if (kind === 'payment' && v.counter_account_id && [services.purchasing.common.apAccountOf(s), services.purchasing.common.settings().advance_account_id].includes(v.counter_account_id)) {
+      if (kind === 'payment' && !opts.internal && v.counter_account_id && [services.purchasing.common.apAccountOf(s), services.purchasing.common.settings().advance_account_id].includes(v.counter_account_id)) {
         fail(409, 'USE_SUPPLIER_PAYMENT', 'سداد المورد على حسابه يتم من «دفعات الموردين» (بالتخصيص على الفواتير)، لا من الصرف العام');
       }
     }
@@ -81,7 +82,8 @@ function createVouchers(services, B) {
     if (d.method === 'cheque') needIf(ctx, opts, 'treasury_cheques.create');
     return inTransaction(db, () => {
       const t = B.treasury(ctx, d.treasuryId);
-      const rate = B.rateFor(ctx, t.currency_id, d.voucherDate, body);
+      // [v1.3.0 B6] الاستدعاء الداخلي قد يمرر سعر مستنده (حُدد بصلاحيات وحدته) ليطابق أساسي السند أساسي المستند بالضبط
+      const rate = opts.internal && opts.rate ? { ...opts.rate, code: B.cur(t.currency_id).code } : B.rateFor(ctx, t.currency_id, d.voucherDate, body);
       const v = { treasury_id: t.id, method: d.method, cheque_no: d.chequeNo ?? null, unallocated: d.unallocated ? 1 : 0, counter_account_id: d.counterAccountId ?? null,
         supplier_id: d.supplierId ?? null, party_type: d.partyType || (d.supplierId ? 'supplier' : 'other'), cost_center_id: d.costCenterId ?? null, payment_method_id: d.paymentMethodId ?? null, is_opening: d.isOpening ? 1 : 0 };
       validate(ctx, kind, v, opts);
@@ -158,7 +160,7 @@ function createVouchers(services, B) {
       const v = visible(ctx, id, kind);
       if (v.status === 'posted') fail(409, 'ALREADY_POSTED', 'السند مرحّل من قبل', { number: v.number });
       if (!['draft', 'submitted', 'approved'].includes(v.status)) fail(409, 'NOT_DRAFT', 'السند ليس مسودة');
-      if (kind === 'payment' && B.settings().require_payment_approval === 1 && v.status !== 'approved') fail(409, 'APPROVAL_REQUIRED', 'سند الصرف يتطلب اعتمادًا قبل الترحيل');
+      if (kind === 'payment' && !(opts.internal && opts.skipApproval) && B.settings().require_payment_approval === 1 && v.status !== 'approved') fail(409, 'APPROVAL_REQUIRED', 'سند الصرف يتطلب اعتمادًا قبل الترحيل');
       const t = validate(ctx, kind, v, opts);
       B.preflight(ctx, v.branch_id, v.voucher_date, { reason: body.periodReason || v.override_reason, docLabel: `${kind} ${id}` });
       // المرجع المكرر (رقم التحويل/الإيداع) لنفس الخزينة والنوع
@@ -210,7 +212,9 @@ function createVouchers(services, B) {
       const v = visible(ctx, id, kind);
       if (v.status !== 'posted') fail(409, 'NOT_POSTED', 'السند غير مرحّل');
       const ch = db.prepare('SELECT * FROM trs_cheques WHERE voucher_id = ?').get(id);
-      if (ch && !['received', 'issued', 'delivered'].includes(ch.status)) fail(409, 'CHEQUE_IN_PROCESS', 'الشيك في مرحلة تحصيل/صرف؛ عالجه من سجل الشيكات (رفض/إلغاء)');
+      if (!opts.internal) for (const g of reverseGuards) g(ctx, kind, v);
+      // [v1.3.0 B6] الاستدعاء الداخلي (عكس دفعة مورد بشيك) يقبل الشيك «المقدَّم» غير المصروف أيضًا (ارتداد/إلغاء قبل الصرف)
+      if (ch && !['received', 'issued', 'delivered', ...(opts.internal && ch.direction === 'out' ? ['presented'] : [])].includes(ch.status)) fail(409, 'CHEQUE_IN_PROCESS', 'الشيك في مرحلة تحصيل/صرف؛ عالجه من سجل الشيكات (رفض/إلغاء)');
       B.assertUnmatched(kind, id);
       const date = d.date || (B.today() > v.voucher_date ? B.today() : v.voucher_date);
       if (date < v.voucher_date) fail(409, 'REVERSAL_DATE', 'تاريخ العكس لا يسبق تاريخ السند');
@@ -329,7 +333,7 @@ function createVouchers(services, B) {
   }
 
   return { create, update, cancel, submit, approve, post, reverse, get, list, chequeAction, chequeList, row, PARTY, METHODS, ACTIONS,
-    addCounterGuard: (fn) => counterGuards.push(fn), onChequeEvent: (fn) => chequeListeners.push(fn) };
+    addCounterGuard: (fn) => counterGuards.push(fn), onChequeEvent: (fn) => chequeListeners.push(fn), addReverseGuard: (fn) => reverseGuards.push(fn) };
 }
 
 module.exports = { createVouchers };

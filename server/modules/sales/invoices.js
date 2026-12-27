@@ -110,7 +110,7 @@ function createInvoices(services, C, O, ST, X) {
       if (n.payment_term_id === undefined) n.payment_term_id = c.payment_term_id;
       if (n.payment_term_id != null) services.paymentTerms.assertUsable(n.payment_term_id, ctx);
       if (n.cost_center_id != null) services.costCenters.assertUsable(n.cost_center_id, ctx);
-      if (n.due_date && n.due_date < n.invoice_date) throw bad('dueDate', 'BEFORE_INVOICE');
+      if (!isOpening && n.due_date && n.due_date < n.invoice_date) throw bad('dueDate', 'BEFORE_INVOICE');
       services.ledger.assertDraftable(ctx, n.branch_id, n.invoice_date);
       if (kind !== 'invoice') { n.sale_type = 'credit'; n.cash_treasury_id = null; n.order_id = null; }
       if (n.sale_type === 'cash') {

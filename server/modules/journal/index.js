@@ -457,7 +457,10 @@ module.exports = {
     // المستخدم المحدود بفروع يرى صفوف فروعه فقط
     router.get('/api/ledger/control-reconciliation', { permission: 'ledger.view' }, (ctx) => {
       const rows = ledger.reconcileControls(ctx.access.allBranches ? {} : { branchIds: ctx.access.branchIds() });
-      return { baseCurrency: ledger.baseCurrency().code, ok: rows.every((r) => r.ok), rows, differences: rows.filter((r) => !r.ok).length };
+      // [v1.2.1 مراجعة] وبالعملة الأصلية لكل عملة أجنبية
+      const fcRows = ledger.reconcileControlsFc().filter((r) => ctx.access.allBranches || ctx.access.branchIds().includes(r.branchId));
+      return { baseCurrency: ledger.baseCurrency().code, ok: rows.every((r) => r.ok) && fcRows.every((r) => r.ok), rows, fcRows,
+        differences: rows.filter((r) => !r.ok).length + fcRows.filter((r) => !r.ok).length };
     });
     // سند القيد للطباعة: صلاحية journal.print في الخادم
     router.get('/api/journal/:id/print', P('print'), (ctx) => entryApi(visibleEntry(ctx, idParam(ctx.params.id))));

@@ -271,17 +271,74 @@ TAYL.ui = (() => {
     let d;
     try { d = await TAYL.api.get(url); } catch (e) { toast(errorText(e), 'bad'); return; }
     const area = document.getElementById('print-area');
-    fill(area,
-      el('h1', { text: d.title }),
-      (d.meta || []).map((m) => el('p', { class: 'print-meta', text: m })),   // [م5] الشركة والنطاق والفترة والعملة والحالة
-      el('p', { class: 'muted', text: dateTime(Date.now()) }),
-      el('table', { class: 'data' }, el('thead', null, el('tr', null, d.columns.map((c) => el('th', { text: c })))),
-        el('tbody', null, d.rows.map((r) => el('tr', null, r.map((c) => el('td', { text: c })))))));
+    if (d.doc) {
+      // [B1] القالب الرسمي للمستند التجاري: كل النصوص مترجمة من الخادم بلغة الطباعة واتجاهها.
+      fill(area, printDocument(d.doc));
+      area.setAttribute('dir', d.doc.dir); area.setAttribute('lang', d.doc.lang);
+    } else {
+      fill(area,
+        el('h1', { text: d.title }),
+        (d.meta || []).map((m) => el('p', { class: 'print-meta', text: m })),   // [م5] الشركة والنطاق والفترة والعملة والحالة
+        el('p', { class: 'muted', text: dateTime(Date.now()) }),
+        el('table', { class: 'data' }, el('thead', null, el('tr', null, d.columns.map((c) => el('th', { text: c })))),
+          el('tbody', null, d.rows.map((r) => el('tr', null, r.map((c) => el('td', { text: c })))))));
+    }
+    // الشعار يُحمَّل قبل فتح نافذة الطباعة (بحد أقصى 3 ثوانٍ).
+    await Promise.all([...area.querySelectorAll('img')].map((i) => (i.complete ? null : new Promise((r) => { i.addEventListener('load', r); i.addEventListener('error', r); setTimeout(r, 3000); }))));
     document.body.classList.add('printing');
-    const done = () => { document.body.classList.remove('printing'); area.replaceChildren(); window.removeEventListener('afterprint', done); };
+    const done = () => {
+      document.body.classList.remove('printing'); area.replaceChildren(); area.removeAttribute('dir'); area.removeAttribute('lang');
+      window.removeEventListener('afterprint', done);
+    };
     window.addEventListener('afterprint', done);
     window.print();
     setTimeout(done, 1000);
+  }
+
+  /** يبني صفحة المستند الرسمي من كائن doc (server/core/print-doc.js): رأس الشركة، العميل، بيانات المستند، السطور، الضريبة، الإجماليات، الملاحظات، التوقيعات. */
+  function printDocument(doc) {
+    const c = doc.company || {};
+    const kv = (label, value) => (value ? el('div', { class: 'pd-kv' }, el('span', { class: 'pd-k', text: label }), el('span', { class: 'pd-v', text: value })) : null);
+    const sep = doc.lang === 'ar' ? '\u060C ' : ', ';
+    const other = doc.lang === 'ar' ? c.nameEn : c.nameAr;
+    const p = doc.party || {};
+    const pl = p.labels || {};
+    const cl = c.labels || {};
+    const table = (cls, columns, rows, numCols) => el('table', { class: cls },
+      el('thead', null, el('tr', null, columns.map((col, i) => el('th', { class: numCols(i) ? 'num' : null, text: typeof col === 'string' ? col : col.label })))),
+      el('tbody', null, rows.map((r) => el('tr', null, r.map((v, i) => el('td', { class: numCols(i) ? 'num' : null, text: v }))))));
+    return el('article', { class: 'pd' + (doc.draft ? ' pd-is-draft' : '') },
+      el('header', { class: 'pd-head' },
+        el('div', { class: 'pd-co' },
+          el('div', { class: 'pd-co-name', text: c.name }),
+          other && other !== c.name ? el('div', { class: 'pd-co-alt', text: other }) : null,
+          c.address ? el('div', { class: 'pd-co-line', text: c.address }) : null,
+          kv(cl.taxNumber, c.taxNumber), kv(cl.commercialRegister, c.commercialRegister),
+          kv(cl.phone, c.phone), kv(cl.email, c.email)),
+        el('div', { class: 'pd-brand' },
+          c.logoUrl ? el('img', { class: 'pd-logo', src: c.logoUrl, alt: c.name }) : null,
+          el('h1', { class: 'pd-title', text: doc.title }),
+          doc.status ? el('div', { class: 'pd-status' + (doc.draft ? ' pd-draft' : ''), text: doc.status }) : null)),
+      el('div', { class: 'pd-boxes' },
+        el('section', { class: 'pd-box' },
+          el('h2', { text: doc.labels.party }),
+          el('div', { class: 'pd-party-name', text: [p.code, p.name].filter(Boolean).join(' — ') }),
+          kv(pl.taxNumber, p.taxNumber), kv(pl.registrationNo, p.registrationNo),
+          kv(pl.address, [p.address, p.city, p.governorate, p.country].filter(Boolean).join(sep)),
+          kv(pl.phone, p.phone), kv(pl.email, p.email)),
+        el('section', { class: 'pd-box' },
+          el('h2', { text: doc.labels.docData }),
+          el('div', { class: 'pd-fields' }, (doc.fields || []).map((f) => kv(f.label, f.value))))),
+      table('pd-lines', doc.columns, doc.rows, (i) => doc.columns[i] && doc.columns[i].num),
+      el('div', { class: 'pd-bottom' },
+        doc.taxSummary && doc.taxSummary.rows.length ? el('section', { class: 'pd-tax' },
+          el('h2', { text: doc.labels.taxSummary }), table('pd-small', doc.taxSummary.columns, doc.taxSummary.rows, (i) => i > 0)) : el('div'),
+        el('table', { class: 'pd-totals' }, el('tbody', null, (doc.totals || []).map((x) => el('tr', { class: x.grand ? 'pd-grand' : null },
+          el('th', { text: x.label }), el('td', { class: 'num', text: x.value })))))),
+      doc.notes && doc.notes.length ? el('section', { class: 'pd-notes' }, el('h2', { text: doc.labels.notes }), doc.notes.map((n) => el('p', { text: n }))) : null,
+      el('div', { class: 'pd-signs' }, el('div', { class: 'pd-sign', text: doc.labels.signAuthorized }), el('div', { class: 'pd-sign', text: doc.labels.signReceiver })),
+      el('footer', { class: 'pd-foot' }, doc.footer ? el('p', { text: doc.footer }) : null,
+        el('p', { class: 'pd-issued', text: `${doc.labels.issuedAt}: ${doc.issuedAt || dateTime(Date.now())}` })));
   }
 
   /**

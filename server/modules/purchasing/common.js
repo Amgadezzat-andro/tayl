@@ -172,9 +172,9 @@ function createCommon(services) {
 
   // ── حساب المورد الفرعي ──
   function apEntry(e) {
-    db.prepare(`INSERT INTO pur_ap_entries (entry_date, due_date, branch_id, supplier_id, ledger, doc_kind, doc_id, doc_number, account_id, currency_id, debit_fc, credit_fc, debit, credit, journal_id, description)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(e.date, e.dueDate || null, e.branchId, e.supplierId, e.ledger || 'ap', e.docKind, e.docId, e.docNumber, e.accountId, e.currencyId,
-      e.debitFc || '0', e.creditFc || '0', e.debit || '0', e.credit || '0', e.journalId || null, e.description ? String(e.description).slice(0, 300) : null);
+    db.prepare(`INSERT INTO pur_ap_entries (entry_date, due_date, branch_id, supplier_id, ledger, doc_kind, doc_id, doc_number, account_id, currency_id, debit_fc, credit_fc, debit, credit, journal_id, description, gl_source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(e.date, e.dueDate || null, e.branchId, e.supplierId, e.ledger || 'ap', e.docKind, e.docId, e.docNumber, e.accountId, e.currencyId,
+      e.debitFc || '0', e.creditFc || '0', e.debit || '0', e.credit || '0', e.journalId || null, e.description ? String(e.description).slice(0, 300) : null, e.glSource || 'purchasing');
   }
   /** عكس كل حركات مستند في الحساب الفرعي (مرآة) بتاريخ العكس. */
   function reverseApEntries(docKind, docId, { date: onDate, journalId, number }) {

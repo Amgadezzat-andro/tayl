@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const Database = require('better-sqlite3');
 const { openDatabase } = require('./db');
 const { BackupError } = require('./errors');
@@ -75,9 +76,13 @@ function listBackups(dir) {
   });
 }
 
-/** يحذف الأقدم فقط، ولا يلمس أي ملف لا يطابق نمط أسماء TAYL. */
+// [v1.3.0 B3] نسخ ما قبل الترحيل تُؤخذ تلقائيًا قبل تغيير هيكل القاعدة (server/app.js) وهي نقطة الرجوع
+// الوحيدة لنسخة البرنامج السابقة، فلا تحذفها سياسة الاحتفاظ التلقائية أبدًا (الحذف اليدوي فقط).
+const isPreMigration = (file) => /-pre-migration\.db$/.test(path.basename(file));
+
+/** يحذف الأقدم فقط بين النسخ العادية، ولا يلمس نسخ ما قبل الترحيل ولا أي ملف لا يطابق نمط أسماء TAYL. */
 function prune(dir, retention) {
-  const all = listBackups(dir);
+  const all = listBackups(dir).filter((b) => !isPreMigration(b.file));
   for (const b of all.slice(Math.max(1, retention))) {
     fs.rmSync(b.path, { force: true });
     fs.rmSync(manifestPath(b.path), { force: true });
@@ -100,7 +105,7 @@ function verifyBackup(file) {
  *  - تُتحقق النسخة أولًا؛ إن فشل التحقق لا يُمس شيء.
  *  - تُحفظ القاعدة الحالية (مع ملفات WAL) في مجلد pre-restore قبل الاستبدال، فلا تضيع بيانات.
  */
-function restoreBackup({ dbFile, backupFile, dir }) {
+function restoreBackup({ dbFile, backupFile, dir, appVersion = 'unknown' }) {
   const manifest = verifyBackup(backupFile);
   let safety = null;
   if (fs.existsSync(dbFile)) {
@@ -116,7 +121,73 @@ function restoreBackup({ dbFile, backupFile, dir }) {
   fs.renameSync(tmp, dbFile);
   fs.rmSync(dbFile + '-wal', { force: true });   // ملفات WAL القديمة لا تخص النسخة المستعادة
   fs.rmSync(dbFile + '-shm', { force: true });
-  return { manifest, safetyCopy: safety };
+  // [v1.3.0 B3] أثر دائم للاستعادة خارج القاعدة (القاعدة نفسها استُبدلت فلا يصح الكتابة فيها قبل الاستبدال).
+  // يقرأه التطبيق عند التشغيل التالي ويكتب حدث تدقيق مرة واحدة (recordPendingRestores).
+  // فشل كتابة السجل لا يلغي استعادة تمت فعلًا؛ يُعاد كتحذير للمستدعي.
+  let osUser = null;
+  try { osUser = os.userInfo().username; } catch { /* غير متاح */ }
+  const entry = {
+    id: `${stamp()}-${crypto.randomBytes(4).toString('hex')}`,
+    restoredAt: new Date().toISOString(),
+    dbFile: path.resolve(dbFile),
+    backupFile: path.basename(backupFile),
+    backupPath: path.resolve(backupFile),
+    sha256: manifest.sha256,
+    backupCreatedAt: manifest.createdAt ?? null,
+    backupReason: manifest.reason ?? null,
+    backupAppVersion: manifest.appVersion ?? null,
+    safetyCopy: safety,
+    appVersion, osUser, host: os.hostname(),
+  };
+  let logError = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(restoreLogPath(dir), JSON.stringify(entry) + '\n');
+  } catch (e) { logError = e.message; }
+  return { manifest, safetyCopy: safety, logEntry: entry, logError };
 }
 
-module.exports = { createBackup, listBackups, verifyBackup, restoreBackup, prune };
+const restoreLogPath = (dir) => path.join(dir, 'restore-log.jsonl');
+
+/** قراءة سجل الاستعادات؛ السطر التالف يُتجاهل ولا يمنع قراءة الباقي. */
+function readRestoreLog(dir) {
+  let text;
+  try { text = fs.readFileSync(restoreLogPath(dir), 'utf8'); } catch { return []; }
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { const e = JSON.parse(line); if (e && typeof e.id === 'string' && e.id) out.push(e); } catch { /* سطر تالف */ }
+  }
+  return out;
+}
+
+/**
+ * [v1.3.0 B3] عند تشغيل التطبيق: لكل استعادة في السجل تخص ملف هذه القاعدة ولم تُسجَّل بعد في audit_log
+ * (entity_type = 'backup_restore', entity_id = معرّف السطر) يُكتب حدث تدقيق واحد.
+ * الحالة «تم التدقيق» تُستنتج من audit_log نفسه (لا ملف حالة منفصل): كتابة الحدث والتحقق منه في نفس المعاملة،
+ * وإن استُعيدت لاحقًا نسخة أقدم لا تحوي الحدث يُعاد تسجيله فيها فيبقى أثر كل استعادة ظاهرًا في القاعدة الحالية.
+ */
+function recordPendingRestores(db, audit, { dir, dbFile }) {
+  const mine = path.resolve(dbFile);
+  const entries = readRestoreLog(dir).filter((e) => e.dbFile && path.resolve(e.dbFile) === mine);
+  if (!entries.length) return 0;
+  const has = db.prepare("SELECT 1 FROM audit_log WHERE entity_type = 'backup_restore' AND entity_id = ? LIMIT 1");
+  let n = 0;
+  db.transaction(() => {
+    for (const e of entries) {
+      if (has.get(e.id)) continue;
+      audit.record({
+        action: 'system.backup_restored', source: 'system', actor: 'system', entityType: 'backup_restore', entityId: e.id,
+        details: {
+          restoredAt: e.restoredAt, backupFile: e.backupFile, sha256: e.sha256, backupCreatedAt: e.backupCreatedAt,
+          backupReason: e.backupReason, backupAppVersion: e.backupAppVersion, safetyCopy: e.safetyCopy,
+          appVersion: e.appVersion, osUser: e.osUser, host: e.host,
+        },
+      });
+      n++;
+    }
+  })();
+  return n;
+}
+
+module.exports = { createBackup, listBackups, verifyBackup, restoreBackup, prune, isPreMigration, readRestoreLog, recordPendingRestores, restoreLogPath };

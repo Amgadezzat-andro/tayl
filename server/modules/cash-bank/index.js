@@ -72,7 +72,11 @@ module.exports = {
       services.ledger.registerControl({ key: `treasury_${key}`, label, accounts: () => [B.settings()[col]].filter(Boolean),
         subledger: () => { const a = B.settings()[col]; if (!a) return [];
           return db.prepare('SELECT j.branch_id, dec_sum(l.debit) d, dec_sum(l.credit) c FROM trs_gl_lines l JOIN trs_journals j ON j.id = l.journal_id WHERE l.role = ? GROUP BY j.branch_id').all(key)
-            .map((r) => ({ branchId: r.branch_id, accountId: a, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })); } });
+            .map((r) => ({ branchId: r.branch_id, accountId: a, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })); },
+        // [v1.2.1 مراجعة] بالمبلغ الأصلي لكل عملة (نفس النسبة لحساب الإعداد الحالي)
+        subledgerFc: () => { const a = B.settings()[col]; if (!a) return [];
+          return db.prepare('SELECT j.branch_id, l.currency_id, dec_sum(l.debit_fc) d, dec_sum(l.credit_fc) c FROM trs_gl_lines l JOIN trs_journals j ON j.id = l.journal_id WHERE l.role = ? GROUP BY 1, 2').all(key)
+            .map((r) => ({ branchId: r.branch_id, accountId: a, currencyId: r.currency_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })); } });
     }
     // [v1.2.1 FIX-07] لا سند عام على أي حساب مراقبة لدفتر فرعي (المبيعات والمشتريات تضيف رسائلها الخاصة)؛ الاستدعاء الداخلي من وحداتها مسموح
     V.addCounterGuard((ctx, kind, v, opts = {}) => {
@@ -83,6 +87,12 @@ module.exports = {
       if (ctl.length) throw new HttpError(409, 'CONTROL_ACCOUNT_NOT_ALLOWED', 'الحساب المقابل حساب مراقبة لدفتر فرعي؛ لا يُرحَّل عليه سند عام — استخدم مستند الوحدة المختصة', { controls: ctl });
     });
 
+    // [v1.3.0 B6] شيكات دفعات الموردين: الإلغاء/العكس من دفعة المورد فقط (تُحمَّل المشتريات قبل الخزينة ⇒ التسجيل هنا)
+    if (services.purchasing && services.purchasing.chequeHooks) {
+      V.onChequeEvent(services.purchasing.chequeHooks.onCheque);
+      V.addReverseGuard(services.purchasing.chequeHooks.reverseGuard);
+    }
+
     // فحص السلامة: كل قيد خزينة في الأستاذ بسطوره، وكل سطر خزينة له حركة دفتر، وكل دفعة مورد مرحّلة لها حركة، وحركات الدفتر = قيودها
     services.ledger.registerIntegrity(() => {
       const problems = [];
@@ -90,7 +100,12 @@ module.exports = {
           <> (SELECT count(*) FROM gl_entries g WHERE g.source_type = 'treasury' AND g.source_id = j.id)`).all()) problems.push({ type: 'TREASURY_LEDGER_MISMATCH', journalId: r.id, number: r.gl_number });
       for (const r of db.prepare(`SELECT l.journal_id, j.gl_number FROM trs_gl_lines l JOIN trs_journals j ON j.id = l.journal_id WHERE l.role = 'treasury'
           AND NOT EXISTS (SELECT 1 FROM trs_moves m WHERE m.gl_source_type = 'treasury' AND m.gl_source_id = l.journal_id)`).all()) problems.push({ type: 'TREASURY_BOOK_MISSING', journalId: r.journal_id, number: r.gl_number });
-      for (const r of db.prepare(`SELECT p.id, p.number FROM pur_payments p WHERE p.status IN ('posted', 'reversed')
+      // [v1.3.0 B6] دفعة المورد بشيك لا حركة دفتر لها عند الترحيل (الحركة عند صرف الشيك)؛ يكفي سندها الداخلي بشيكه
+      for (const r of db.prepare(`SELECT p.number FROM pur_payments p WHERE p.status IN ('posted', 'reversed') AND p.voucher_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM trs_vouchers v JOIN trs_cheques c ON c.voucher_id = v.id WHERE v.id = p.voucher_id AND v.kind = 'payment' AND c.direction = 'out' AND v.status = p.status)`).all()) {
+        problems.push({ type: 'TREASURY_SUPPLIER_CHEQUE_UNBOOKED', number: r.number });
+      }
+      for (const r of db.prepare(`SELECT p.id, p.number FROM pur_payments p WHERE p.status IN ('posted', 'reversed') AND p.voucher_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM trs_moves m WHERE m.source_kind = 'supplier_payment' AND m.source_id = p.id)`).all()) problems.push({ type: 'TREASURY_SUPPLIER_PAYMENT_UNBOOKED', number: r.number });
       for (const r of db.prepare(`SELECT m.id, m.gl_number FROM trs_moves m WHERE NOT EXISTS (SELECT 1 FROM gl_entries g JOIN treasuries t ON t.id = m.treasury_id
           WHERE g.source_type = m.gl_source_type AND g.source_id = m.gl_source_id AND g.doc_number = m.gl_number AND g.account_id = t.account_id)`).all()) problems.push({ type: 'TREASURY_MOVE_WITHOUT_LEDGER', moveId: r.id, number: r.gl_number });

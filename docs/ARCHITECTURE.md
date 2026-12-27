@@ -415,3 +415,52 @@ tayl/
 **إصلاحات في وحدات قائمة:** `manufacturing/costing.js` و`execution.js` و`common.js` (FIX-01)، `inventory/engine.js` (FIX-02: عكس إضافة بعد خروج لاحق بالمتوسط عبر زوج إعادة تقييم + مرآة دقيقة، والفرق لحساب الفروق؛ وحارس المقابل اليدوي)، `fixed-assets/documents.js` (FIX-03)، `cash-bank/book.js` (FIX-04 `availableAt`: أقل رصيد من تاريخ المستند فصاعدًا لكل خزينة بعملتها وفرعها، ويمرر كل المستدعين التاريخ)، `cash-bank/intermediary.js` + `index.js` (FIX-05: لا تغيير لحساب وسيط مع بنود/رصيد إلا بنقل موثق `transferBalances` + `changeReason` في معاملة واحدة مع سجل وتدقيق)، `purchasing/invoices.js` (FIX-06: الاستلام المرجعي من فرع الفاتورة عند الحفظ والترحيل)، `security/roles.js` (P2: `ROLE_SHARED_OUT_OF_SCOPE` + تدقيق المحاولة المرفوضة)، `company-setup/precision.js` (`PRECISION_LOCKED` بعد القيود)، `cost-centers/index.js` (`COST_CENTER_BRANCH_LOCKED`)، `purchasing/suppliers.js` و`sales/customers.js` (`SETTING_LOCKED_OPEN_ITEMS` لحسابي GRNI/GDNI)، تقارير مطابقة المبيعات/المشتريات («مصادر أخرى» = غير مطابق).
 
 **الاختبارات:** `tests/regression/v1.2.1/` (يجمعها `scripts/run-tests.js` تلقائيًا ضمن `npm test`)، وترقية `tests/upgrade/from-1.2.0.js`.
+
+## 21. [م13] المنفَّذ: إغلاق الدورات الناقصة والتشغيل (الإصدار المرشح 1.3.0-rc.1)
+
+**الترحيلات الجديدة:**
+| الترحيل | المحتوى |
+|---|---|
+| `inventory/0003_control_account_indexes` | فهارس لحارس حسابات المراقبة (مراجعة 1.2.1) |
+| `sales/0002_customer_refunds` | إعادة بناء `sal_ar_entries` بالأعمدة نفسها + `doc_kind='refund'`، و`sal_refunds` / `sal_refund_lines` |
+| `purchasing/0002_supplier_refunds` | إعادة بناء `pur_ap_entries` + `doc_kind='refund'` + عمود `gl_source` ('purchasing' \| 'treasury')، و`pur_refunds` / `pur_refund_lines` |
+| `purchasing/0003_supplier_payment_cheques` | `pur_payments` + `cheque_no` و`cheque_bank` و`cheque_due_date` و`voucher_id` |
+
+لا مصدر أستاذ جديد، فلم يتغير مشغّل `gl_entries_insert_rules`. إعادة البناء تتم بين `legacy_alter_table = ON/OFF`، مع إعادة إنشاء الفهارس والمشغّلات حرفيًا.
+
+**رد العميل / استرداد المورد (A1)** — `sales/refunds.js` و`purchasing/refunds.js`:
+- **الترحيل:** سند خزينة داخلي (`vouchers.create/post(..., { internal: true })`)؛ رقم المستند = رقم السند ولا سلسلة خاصة.
+- **الحركة الفرعية:** `doc_kind='refund'` مع `gl_source='treasury'`.
+- **فرق الصرف:** = أساسي السند − أساسي المصدر الأصلي، ويُقيَّد قيد `settlement` في الوحدة بسطر أساسي فقط (fc = 0).
+- **المتاح:** دوال المتاح (`sourceRemaining` و`advanceRemaining` و`outstanding` للإشعار الدائن) تطرح المردود.
+- **حماية المصدر:** المصدر الذي عليه رد مرحّل لا يُعكس ولا يُلغى تخصيصه (`SOURCE_HAS_REFUNDS`).
+- **السلامة:** `SALES_REFUND_VOUCHER_MISMATCH` و`PURCHASING_REFUND_VOUCHER_MISMATCH`، والمطابقة الفرعية تحتسب سطور الخزينة المرتبطة.
+
+**السداد بشيك مؤجل (B6)** — `purchasing/payments.js`:
+- **الترحيل:** سند صرف داخلي (مدين حساب المورد، دائن الشيكات الصادرة) يسجل الشيك «صادر» في `trs_cheques`. يأخذ سعر الدفعة نفسه (`opts.rate`) دون دورة اعتماد السند (`opts.skipApproval`).
+- **قيد المشتريات:** يحمل سطر مقاصة على حساب المورد (`rawLines`) يقابل مدين السند.
+- **الصرف:** يُنفَّذ من الخزينة.
+- **عكس الدفعة:** مسموح قبل الصرف ومحظور بعده (`CHEQUE_CLEARED`).
+- **الإلغاء من الخزينة:** إلغاء الشيك أو عكس السند مباشرة محظور (`SUPPLIER_CHEQUE_USE_PAYMENT`، عبر `addReverseGuard`).
+- **`subledger-journal.reverseJournal`:** صار يعكس السطور المحفوظة حرفيًا (وهي صافية أصلًا)، فلا تغيير على القيود القائمة.
+
+**الطباعة الرسمية (B1)** — `core/print-doc.js`:
+- **الحمولة:** حمولة طباعة الفواتير والإشعارات والمرتجعات تضيف كائن `doc` فيه الشركة والشعار والرقم الضريبي وبيانات العميل الضريبية والسطور والإجماليات وملخص الضريبة، مترجمًا في الخادم.
+- **الرسم:** `TAYL.ui.printFrom` يرسم القالب عند وجود `doc`، وإلا الجدول القديم.
+
+**الأعمار بالأقساط (B7):**
+- **التقسيم:** `services.paymentTerms.openInstallments` يقسم المتبقي على أقساط الشرط المحفوظ، والسداد يُطبَّق على الأقساط الأقدم أولًا.
+- **الرجوع إلى تاريخ واحد:** عند غياب شرط أو قسط واحد أو تاريخ استحقاق يدوي مختلف.
+
+**النسخ (B3/B11):**
+- **الحماية:** `-pre-migration.db` لا يحذفها `prune()`.
+- **سجل الاستعادة:** `restoreBackup` يكتب `restore-log.jsonl`، والبدء التالي يسجل `system.backup_restored` في التدقيق مرة واحدة لكل استعادة.
+- **ويندوز:** `scripts/windows/TAYL-Backup.bat` و`TAYL-Restore.bat`.
+
+**الاختبارات:**
+- `tests/regression/v1.3.0/` (A1، B1، B2، B3، B6، B7، B11)؛
+- `tests/final-acceptance.test.js` (د/هـ معكوسان)؛
+- `tests/upgrade/from-1.2.1.js`؛
+- `tests/e2e/phase13-e2e.js`.
+
+**A2 (إعادة تقييم العملات):** تصميم فقط — `docs/A2_FX_REVALUATION_DESIGN.md`.

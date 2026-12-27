@@ -10,6 +10,7 @@ const { createProcurement } = require('./procure');
 const { createStock } = require('./stock');
 const { createInvoices } = require('./invoices');
 const { createPayments } = require('./payments');
+const { createSupplierRefunds } = require('./refunds');
 const { createReports } = require('./reports');
 
 /**
@@ -45,6 +46,7 @@ module.exports = {
       { resource: 'purchasing_landed_cost', group: G, actions: ['view', 'create', 'post'], special: ['allocate'] },
       { resource: 'purchasing_returns', group: G, actions: ['view', 'create', 'post', 'print'], special: ['reverse'] },
       { resource: 'purchasing_payments', group: G, actions: ['view', 'create', 'post', 'print'], special: ['reverse', 'advance'] },
+      { resource: 'purchasing_refunds', group: G, actions: ['view', 'create', 'post', 'print'], special: ['reverse'] },   // [v1.3.0 A1]
       { resource: 'purchasing_supplier_accounts', group: G, actions: ['view'] },
       { resource: 'purchasing_reports', group: G, actions: ['view', 'print', 'export'] },
       { resource: 'purchasing_settings', group: G, actions: ['view'], special: ['manage'] },
@@ -56,9 +58,10 @@ module.exports = {
     const ST = createStock(services, C, PR);
     const INV = createInvoices(services, C, PR, ST);
     const PAY = createPayments(services, C, INV);
+    const RFD = createSupplierRefunds(services, C, INV, PAY);   // [v1.3.0 A1] استرداد نقدية من المورد
     const REP = createReports(services, C, { ...PR, payments: { advanceRemaining: PAY.advanceRemaining } });
-    services.purchasing = { common: C, suppliers: SUP, ...PR, receipts: ST.receipts, returns: ST.returns, invoices: INV.invoices, payments: PAY.payments, reports: REP,
-      applyAdvance: PAY.applyAdvance, applyCredit: PAY.applyCredit, unapply: PAY.unapply };
+    services.purchasing = { refunds: RFD, common: C, suppliers: SUP, ...PR, receipts: ST.receipts, returns: ST.returns, invoices: INV.invoices, payments: PAY.payments, reports: REP,
+      applyAdvance: PAY.applyAdvance, applyCredit: PAY.applyCredit, unapply: PAY.unapply, chequeHooks: PAY.chequeHooks };
 
     // ── حماية البيانات المرتبطة من الحذف ──
     const used = (sql) => (d, x) => !!d.prepare(sql).get(...Array(sql.split('?').length - 1).fill(x));
@@ -71,7 +74,7 @@ module.exports = {
     services.usage.register('currency', 'purchasing', used('SELECT 1 FROM pur_suppliers WHERE currency_id = ? UNION ALL SELECT 1 FROM pur_invoices WHERE currency_id = ? UNION ALL SELECT 1 FROM pur_orders WHERE currency_id = ? LIMIT 1'));
     services.usage.register('payment_term', 'purchasing', used('SELECT 1 FROM pur_suppliers WHERE payment_term_id = ? UNION ALL SELECT 1 FROM pur_orders WHERE payment_term_id = ? UNION ALL SELECT 1 FROM pur_invoices WHERE payment_term_id = ? LIMIT 1'));
     services.usage.register('payment_method', 'purchasing', used('SELECT 1 FROM pur_payments WHERE payment_method_id = ? LIMIT 1'));
-    services.usage.register('treasury', 'purchasing', used('SELECT 1 FROM pur_payments WHERE treasury_id = ? LIMIT 1'));
+    services.usage.register('treasury', 'purchasing', used('SELECT 1 FROM pur_payments WHERE treasury_id = ? UNION ALL SELECT 1 FROM pur_refunds WHERE treasury_id = ? LIMIT 1'));
     services.usage.register('unit', 'purchasing', used('SELECT 1 FROM pur_order_lines WHERE unit_id = ? UNION ALL SELECT 1 FROM pur_requisition_lines WHERE unit_id = ? LIMIT 1'));
     services.usage.register('inv_item', 'purchasing', used('SELECT 1 FROM pur_order_lines WHERE item_id = ? UNION ALL SELECT 1 FROM pur_requisition_lines WHERE item_id = ? UNION ALL SELECT 1 FROM pur_rfq_lines WHERE item_id = ? LIMIT 1'));
     services.usage.register('inv_warehouse', 'purchasing', used('SELECT 1 FROM pur_receipts WHERE warehouse_id = ? OR reject_warehouse_id = ? UNION ALL SELECT 1 FROM pur_orders WHERE warehouse_id = ? LIMIT 1'));
@@ -86,6 +89,13 @@ module.exports = {
       ...db.prepare(`SELECT ap_account_id a FROM pur_supplier_groups UNION SELECT advance_account_id FROM pur_supplier_groups UNION SELECT ap_account_id FROM pur_suppliers
         UNION SELECT advance_account_id FROM pur_suppliers UNION SELECT DISTINCT account_id FROM pur_ap_entries`).all().map((r) => r.a)].filter(Boolean))]; };
     services.ledger.registerControl({ key: 'suppliers', label: { ar: 'الموردون', en: 'Suppliers' }, accounts: apAccounts,
+      // [v1.2.1 مراجعة] سؤال مفهرس لحساب واحد (pur_ap_entries_account) بدل مسح الدفتر في كل مستند
+      includes: (a) => { const s = C.settings(); return s.ap_account_id === a || s.advance_account_id === a
+        || !!db.prepare('SELECT 1 FROM pur_supplier_groups WHERE ap_account_id = ? OR advance_account_id = ? LIMIT 1').get(a, a)
+        || !!db.prepare('SELECT 1 FROM pur_suppliers WHERE ap_account_id = ? OR advance_account_id = ? LIMIT 1').get(a, a)
+        || !!db.prepare('SELECT 1 FROM pur_ap_entries WHERE account_id = ? LIMIT 1').get(a); },
+      subledgerFc: () => db.prepare('SELECT branch_id, account_id, currency_id, dec_sum(debit_fc) d, dec_sum(credit_fc) c FROM pur_ap_entries GROUP BY 1, 2, 3').all()
+        .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, currencyId: r.currency_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })),
       subledger: () => db.prepare('SELECT branch_id, account_id, dec_sum(debit) d, dec_sum(credit) c FROM pur_ap_entries GROUP BY branch_id, account_id').all()
         .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })) });
     services.ledger.registerControl({ key: 'grni', label: { ar: 'مستلم غير مفوتر', en: 'Goods received not invoiced' },
@@ -104,6 +114,10 @@ module.exports = {
       for (const r of db.prepare(`SELECT receipt_line_id, dec_sum(qty) q, dec_sum(value) v FROM pur_grni_moves GROUP BY receipt_line_id HAVING dec_cmp(dec_sum(qty), '0') = 0 AND dec_cmp(dec_sum(value), '0') <> 0`).all()) {
         problems.push({ type: 'PURCHASING_GRNI_RESIDUE', receiptLineId: r.receipt_line_id, value: r.v });
       }
+      // [v1.3.0 A1] كل استرداد مرحّل له سند قبض داخلي بنفس رقمه
+      for (const r of db.prepare(`SELECT f.number FROM pur_refunds f WHERE f.status IN ('posted', 'reversed') AND NOT EXISTS (SELECT 1 FROM trs_vouchers v WHERE v.id = f.voucher_id AND v.number = f.number AND v.kind = 'receipt')`).all()) {
+        problems.push({ type: 'PURCHASING_REFUND_VOUCHER_MISMATCH', refund: r.number });
+      }
       return problems;
     });
 
@@ -112,7 +126,7 @@ module.exports = {
     const anyOf = (ctx, perms) => { if (!perms.some((p) => ctx.access.can(p))) throw new HttpError(403, 'FORBIDDEN', 'لا تملك صلاحية تنفيذ هذه العملية'); };
     const body = async (ctx) => (await ctx.body()) || {};
     const USE = ['purchasing.view', 'purchasing_suppliers.view', 'purchasing_requisitions.create', 'purchasing_rfq.create', 'purchasing_orders.create', 'purchasing_orders.edit_draft', 'purchasing_receipts.create',
-      'purchasing_invoices.create', 'purchasing_returns.create', 'purchasing_payments.create', 'purchasing_reports.view', 'purchasing_supplier_accounts.view', 'purchasing_settings.manage', 'purchasing_accounting_settings.manage'];
+      'purchasing_invoices.create', 'purchasing_returns.create', 'purchasing_payments.create', 'purchasing_refunds.view', 'purchasing_refunds.create', 'purchasing_reports.view', 'purchasing_supplier_accounts.view', 'purchasing_settings.manage', 'purchasing_accounting_settings.manage'];
     const use = (ctx) => anyOf(ctx, USE);
 
     // ── الثوابت والقوائم المرجعية لنماذج المشتريات (دون اشتراط صلاحيات وحداتها) ──
@@ -232,6 +246,13 @@ module.exports = {
       apply: ['purchasing_payments.post', (ctx, id, b) => { const r = PAY.applyAdvance(ctx, id, b); return { ...r, document: PY.get(ctx, id) }; }],
     });
     router.post(`${B}/settlements/:id/reverse`, P('purchasing_payments.reverse'), async (ctx) => PAY.unapply(ctx, idParam(ctx.params.id), await body(ctx)));
+    // [v1.3.0 A1] استرداد نقدية من المورد
+    doc('refunds', RFD, { view: 'purchasing_refunds.view', create: 'purchasing_refunds.create', edit: 'purchasing_refunds.create' }, {
+      cancel: ['purchasing_refunds.create', (ctx, id) => RFD.get(ctx, RFD.cancel(ctx, id))],
+      post: ['purchasing_refunds.post', (ctx, id, b) => { const r = RFD.post(ctx, id, b); return { ...r, document: RFD.get(ctx, id) }; }],
+      reverse: ['purchasing_refunds.reverse', (ctx, id, b) => { const r = RFD.reverse(ctx, id, b); return { ...r, document: RFD.get(ctx, id) }; }],
+    });
+    router.get(`${B}/suppliers/:id/refundable`, { auth: true }, (ctx) => { anyOf(ctx, ['purchasing_refunds.view', 'purchasing_refunds.create']); return { items: RFD.refundable(ctx, idParam(ctx.params.id)) }; });
 
     // ── من القيد إلى مستند المشتريات المصدر (قيود العكس تُحال إلى أصلها) ──
     router.get(`${B}/journals/:id`, P('purchasing.view'), (ctx) => {

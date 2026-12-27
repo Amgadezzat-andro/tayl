@@ -25,13 +25,13 @@ test('app: أول تشغيل ينشئ القاعدة والجداول بلا ن�
     // المرحلة 4
     'year-end/0001_year_end',
     // المرحلة 5
-    'financial-statements/0001_fs_classification', 'inventory/0001_inventory_core', 'inventory/0002_count_post_date' /* م8 */, 'purchasing/0001_purchasing',
+    'financial-statements/0001_fs_classification', 'inventory/0001_inventory_core', 'inventory/0002_count_post_date' /* م8 */, 'inventory/0003_control_account_indexes' /* v1.2.1 مراجعة */, 'purchasing/0001_purchasing', 'purchasing/0002_supplier_refunds' /* v1.3.0 */, 'purchasing/0003_supplier_payment_cheques' /* v1.3.0 B6 */,
     // المرحلة 8
     'cash-bank/0001_cash_bank', 'cash-bank/0002_intermediary_account_transfers' /* v1.2.1 */,
     // المرحلة 9
     'fixed-assets/0001_fixed_assets',
     // المرحلة 10
-    'sales/0001_sales',
+    'sales/0001_sales', 'sales/0002_customer_refunds' /* v1.3.0 */,
     // المرحلة 11
     'manufacturing/0001_manufacturing', 'manufacturing/0002_ledger_source_treasury_adjustment' /* v1.2.1 */]);
   assert.equal(app.preMigrationBackup, null);

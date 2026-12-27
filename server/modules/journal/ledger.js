@@ -39,7 +39,9 @@ function createLedger(services, { today = localToday } = {}) {
 
   // ── [v1.2.1 FIX-07/08] سجل حسابات المراقبة ──
   /**
-   * كل وحدة لها دفتر فرعي تسجّل: { key, label: { ar, en }, accounts(): [accountId], subledger(): [{ branchId, accountId, amount }], allowOpening? }
+   * كل وحدة لها دفتر فرعي تسجّل: { key, label: { ar, en }, accounts(): [accountId], subledger(): [{ branchId, accountId, amount }], allowOpening?,
+   *   includes?(accountId) — سؤال مفهرس سريع بنفس معنى accounts().includes (للحراس في كل مستند)،
+   *   subledgerFc?() — [{ branchId, accountId, currencyId, amount }] بالمبلغ الأصلي للعملات الأجنبية فقط، للدفاتر التي تحفظه }
    * amount بالعملة الأساسية بإشارة الأستاذ (موجب = مدين). الحساب الواحد قد يخدم أكثر من دفتر (يُجمع ما يخصه من كل دفتر).
    */
   function registerControl(c) {
@@ -67,8 +69,51 @@ function createLedger(services, { today = localToday } = {}) {
     const code = (id) => (id ? (db.prepare('SELECT code FROM accounts WHERE id = ?').get(id) || {}).code : null);
     audit.fromCtx(ctx, { action: 'ledger.control_setting_changed', source: source || 'journal', entityType: 'setting', entityId: setting, details: { setting, from: code(from), to: code(to) } });
   }
-  /** الدفاتر الفرعية التي يراقبها الحساب (أو [] إن لم يكن حساب مراقبة). */
-  const controlOf = (accountId) => controlMap().get(accountId) || [];
+  /**
+   * الدفاتر الفرعية التي يراقبها الحساب (أو [] إن لم يكن حساب مراقبة). [v1.2.1 مراجعة] يُستدعى مع كل سطر قيد يدوي وكل مستند مخزني/خزينة،
+   * فلا يبني القائمة كاملة: كل دفتر يجيب بسؤال مفهرس لحساب واحد (includes) إن وفّره، وإلا تُستخدم accounts().
+   */
+  const controlOf = (accountId) => {
+    if (accountId == null) return [];
+    const out = [];
+    for (const c of controls) if (c.includes ? c.includes(accountId) : c.accounts().includes(accountId)) out.push(c.key);
+    return out;
+  };
+  /**
+   * [v1.2.1 مراجعة] المطابقة بالعملة الأصلية لكل (حساب، فرع، عملة أجنبية) للدفاتر التي تحفظ المبلغ الأصلي (subledgerFc).
+   * لا تُقارن «القيمة الأساسية لكل عملة»: فرق الصرف المحقق يُسجَّل في الدفتر بعملة المستند (أصلي 0) وفي الأستاذ بسطر بالعملة الأساسية —
+   * اختلاف تصنيف مشروع؛ القيمة الأساسية تُطابَق بإجمالي الحساب في reconcileControls، والعملة الأجنبية بمبلغها الأصلي هنا.
+   */
+  function reconcileControlsFc() {
+    const fcControls = controls.filter((c) => typeof c.subledgerFc === 'function');
+    if (!fcControls.length) return [];
+    const base = baseCurrency();
+    const rows = new Map();
+    const row = (a, b, c) => { const k = `${a}|${b}|${c}`; if (!rows.has(k)) rows.set(k, { accountId: a, branchId: b, currencyId: c, controls: [], gl: '0', subledger: '0' }); return rows.get(k); };
+    const accs = new Set();
+    for (const c of fcControls) {
+      for (const a of c.accounts()) if (a != null) accs.add(a);
+      for (const r of c.subledgerFc()) {
+        if (r.currencyId === base.id) continue;
+        const x = row(r.accountId, r.branchId, r.currencyId); accs.add(r.accountId);
+        x.subledger = D.canonical(D.add(x.subledger, r.amount)); if (!x.controls.includes(c.key)) x.controls.push(c.key);
+      }
+    }
+    const ids = [...accs];
+    if (ids.length) {
+      for (const r of db.prepare(`SELECT account_id, branch_id, currency_id, dec_sum(debit_fc) d, dec_sum(credit_fc) c FROM gl_entries WHERE account_id IN (${ids.map(() => '?').join(',')})
+          AND currency_id <> ? AND source_type <> 'carry_forward' GROUP BY 1, 2, 3`).all(...ids, base.id)) {
+        const x = row(r.account_id, r.branch_id, r.currency_id); x.gl = D.canonical(D.add(x.gl, D.sub(r.d, r.c)));
+      }
+    }
+    const map = controlMap();
+    const acc = db.prepare('SELECT code FROM accounts WHERE id = ?'); const br = db.prepare('SELECT code FROM branches WHERE id = ?'); const cur = db.prepare('SELECT code FROM currencies WHERE id = ?');
+    return [...rows.values()].map((x) => {
+      const difference = D.canonical(D.sub(x.gl, x.subledger));
+      return { controls: x.controls.length ? x.controls : (map.get(x.accountId) || []), accountId: x.accountId, account: (acc.get(x.accountId) || {}).code, branchId: x.branchId,
+        branch: (br.get(x.branchId) || {}).code, currencyId: x.currencyId, currency: (cur.get(x.currencyId) || {}).code, gl: x.gl, subledger: x.subledger, difference, ok: D.isZero(difference) };
+    }).sort((p, q) => String(p.account).localeCompare(String(q.account)) || String(p.branch).localeCompare(String(q.branch)) || String(p.currency).localeCompare(String(q.currency)));
+  }
   /**
    * مطابقة كل حساب مراقبة مع دفاتره الفرعية بالقيمة — لكل (حساب، فرع) بالعملة الأساسية، كل مصادر الأستاذ عدا الترحيل الافتتاحي للسنة التالية
    * (carry_forward تكرار للأرصدة). لا تُعتبر الحركات «من مصادر أخرى» سليمة: أي فرق = عدم مطابقة، مع تفصيل الأستاذ حسب المصدر لتحديد سبب الفرق.
@@ -350,6 +395,10 @@ function createLedger(services, { today = localToday } = {}) {
     for (const r of reconcileControls()) {
       if (!r.ok) problems.push({ type: 'CONTROL_ACCOUNT_MISMATCH', controls: r.controls, account: r.account, branch: r.branch, currency: r.currency, gl: r.gl, subledger: r.subledger, difference: r.difference, sources: r.sources });
     }
+    // [v1.2.1 مراجعة] وبالعملة الأصلية لكل عملة أجنبية (فرق صافيه الأساسي صفر لا يُخفى)
+    for (const r of reconcileControlsFc()) {
+      if (!r.ok) problems.push({ type: 'CONTROL_ACCOUNT_FC_MISMATCH', controls: r.controls, account: r.account, branch: r.branch, currency: r.currency, gl: r.gl, subledger: r.subledger, difference: r.difference });
+    }
     return { ok: problems.length === 0, problems };
   }
 
@@ -359,7 +408,7 @@ function createLedger(services, { today = localToday } = {}) {
     /** المسودة: نفس حراس الترحيل على الفرع والتاريخ (مثل: السنة مُقفلة لهذا الفرع) فلا تُنشأ مسودة لا يمكن ترحيلها. */
     assertDraftable: (ctx, branchId, date) => { for (const g of guards) g(ctx, { origin: 'manual', branchId, date }); },
     registerIntegrity: (fn) => integrityChecks.push(fn),
-    registerControl, controlOf, controlMap, reconcileControls, assertControlSettingChange,
+    registerControl, controlOf, controlMap, reconcileControls, reconcileControlsFc, assertControlSettingChange,
   };
 }
 

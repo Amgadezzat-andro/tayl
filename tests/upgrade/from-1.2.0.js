@@ -79,7 +79,7 @@ function hashes(db) {
   const base = `http://127.0.0.1:${port}`;
   const migs1 = app.db.prepare('SELECT module, id FROM schema_migrations').all().map((m) => `${m.module}/${m.id}`);
   const added = migs1.filter((m) => !migs0.includes(m));
-  check('only the two v1.2.1 migrations are applied, in order', JSON.stringify(added) === JSON.stringify(['cash-bank/0002_intermediary_account_transfers', 'manufacturing/0002_ledger_source_treasury_adjustment']), added.join(','));
+  check('only the v1.2.1 migrations are applied (inventory indexes, intermediary transfers, ledger source)', JSON.stringify([...added].sort()) === JSON.stringify(['cash-bank/0002_intermediary_account_transfers', 'inventory/0003_control_account_indexes', 'manufacturing/0002_ledger_source_treasury_adjustment']), added.join(','));
   const backups = fs.existsSync(path.join(newDir, 'backups')) ? fs.readdirSync(path.join(newDir, 'backups')).filter((f) => f.endsWith('.db')) : [];
   check('automatic backup taken before migrating (opens with the old tables and ledger)', backups.length >= 1 && (() => {
     const b = new Database(path.join(newDir, 'backups', backups[0]), { readonly: true });

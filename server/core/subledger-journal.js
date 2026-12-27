@@ -61,9 +61,13 @@ function createJournalWriter(services, T) {
     return a && a.p === 'none' ? null : (cc || null);
   }
 
-  /** قيد مشتريات: الرأس والسطور ثم services.ledger.post() في المعاملة نفسها. يعيد { journalId, glNumber } أو null إن لا سطور. */
-  function postJournal(ctx, { sourceKind, sourceId, branchId, date: onDate, description, lines, reversesId = null }) {
-    const rows = netLines(lines).map((l) => ({ ...l, costCenterId: ccFor(l.accountId, l.costCenterId) }));
+  /**
+   * قيد مشتريات: الرأس والسطور ثم services.ledger.post() في المعاملة نفسها. يعيد { journalId, glNumber } أو null إن لا سطور.
+   * [v1.3.0 B6] rawLines: سطور تُضاف كما هي بلا صافي (سطر مقابلة لقيد وحدة أخرى على الحساب نفسه — مثل حساب المورد مقابل سند الشيك —
+   * يجب أن يبقى ظاهرًا فلا يذوب في سطور المستند). العكس مرآة حرفية لسطور القيد المحفوظة (وهي صافية أصلًا ⇒ لا تغيير للقيود القائمة).
+   */
+  function postJournal(ctx, { sourceKind, sourceId, branchId, date: onDate, description, lines, rawLines = [], reversesId = null }) {
+    const rows = [...netLines(lines), ...rawLines].map((l) => ({ ...l, costCenterId: ccFor(l.accountId, l.costCenterId) }));
     if (!rows.length) return null;
     const jid = Number(db.prepare(`INSERT INTO ${T.journals} (source_kind, source_id, branch_id, entry_date, description, reverses_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .run(sourceKind, sourceId, branchId, onDate, String(description).slice(0, 300), reversesId, ctx.user.id).lastInsertRowid);
@@ -86,8 +90,8 @@ function createJournalWriter(services, T) {
     if (!journalId) return null;
     const j = db.prepare(`SELECT * FROM ${T.journals} WHERE id = ?`).get(journalId);
     const ls = db.prepare(`SELECT * FROM ${T.lines} WHERE journal_id = ? ORDER BY line_no`).all(journalId);
-    return postJournal(ctx, { sourceKind: 'reversal', sourceId: j.id, branchId: j.branch_id, date: onDate, description: description || `عكس ${j.gl_number}`, reversesId: j.id,
-      lines: ls.map((l) => ({ role: l.role, accountId: l.account_id, costCenterId: l.cost_center_id, currencyId: l.currency_id, rate: l.rate, rateSource: l.rate_source,
+    return postJournal(ctx, { sourceKind: 'reversal', sourceId: j.id, branchId: j.branch_id, date: onDate, description: description || `عكس ${j.gl_number}`, reversesId: j.id, lines: [],
+      rawLines: ls.map((l) => ({ role: l.role, accountId: l.account_id, costCenterId: l.cost_center_id, currencyId: l.currency_id, rate: l.rate, rateSource: l.rate_source,
         debitFc: l.credit_fc, creditFc: l.debit_fc, debit: l.credit, credit: l.debit })) });
   }
   const glOf = (journalId) => (journalId ? db.prepare(`SELECT l.*, a.code account_code, a.name_ar account_name_ar, a.name_en account_name_en, c.code currency_code

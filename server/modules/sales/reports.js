@@ -239,6 +239,21 @@ function createReports(services, C, M) {
         return { ...r, kind: 'return', invoice_date: r.return_date, due_date: r.return_date, credit: true, open: D.canonical(D.neg(D.sub(r.total, used.a || '0'))), openBase: D.canonical(D.neg(D.sub(r.base_total, used.b || '0'))) }; });
     return [...items, ...recs, ...rets].filter((x) => !D.isZero(x.open) || !D.isZero(x.openBase));
   }
+  /**
+   * B7 — تقسيم بند مفتوح على أقساط شرط السداد المحفوظ في الفاتورة (والمسدَّد يخصم من الأقدم أولًا)، لكل قسط تاريخ استحقاقه.
+   * الفاتورة بلا شرط أو بشرط قسط واحد أو بتاريخ استحقاق يدوي لا يطابق أطول قسط (بأساس تاريخ الفاتورة أو نهاية شهرها) تبقى بندًا واحدًا بتاريخها.
+   * مجموع الأجزاء = الرصيد المفتوح بالضبط بعملة المستند وبالأساسية.
+   */
+  function partsOf(i) {
+    const one = [{ due: i.due_date, open: i.open, openBase: i.openBase, installment: null }];
+    if (i.credit || !i.due_date || !i.terms_snapshot) return one;
+    let snap; try { snap = JSON.parse(i.terms_snapshot); } catch { return one; }
+    const split = services.paymentTerms.openInstallments(snap, { dueDate: i.due_date, bases: [i.invoice_date, C.endOfMonth(i.invoice_date)],
+      parts: [{ total: i.total, paid: i.paid || '0', currency: i.cur }, { total: i.base_total, paid: i.paid_base || '0', currency: base() }] });
+    if (!split) return one;
+    const out = split.filter((x) => !D.isZero(x.open[0]) || !D.isZero(x.open[1])).map((x) => ({ due: x.dueDate, open: x.open[0], openBase: x.open[1], installment: `${x.no}/${x.count}` }));
+    return out.length ? out : one;
+  }
   const docOf = (x) => ({ type: x.kind === 'receipt' ? 'receipt' : x.kind === 'return' ? 'return' : 'invoice', id: x.id });
   function aging(ctx, q) {
     const asOf = dateQ(q.asOf, 'asOf') || C.today();
@@ -247,12 +262,12 @@ function createReports(services, C, M) {
     const bucketOf = (due) => { const dd = daysBetween(due || asOf, asOf); if (dd <= 0) return 'current'; const i = buckets.findIndex((b) => dd <= b); return i < 0 ? 'over' : `b${i}`; };
     const detail = q.detail === '1';
     const by = new Map(); const rows = [];
-    for (const i of openItems(ctx, q, asOf)) {
-      const b = i.credit ? 'credits' : bucketOf(i.due_date);
-      if (detail) { rows.push({ customer: i.c_code, customerName: nm(i), number: i.number, kind: i.kind, date: i.invoice_date, due: i.credit ? null : i.due_date, currency: i.cur, open: i.open, openBase: i.openBase,
-        bucket: b, days: i.credit ? 0 : Math.max(daysBetween(i.due_date, asOf), 0), doc: docOf(i) }); continue; }
+    for (const i of openItems(ctx, q, asOf)) for (const pt of partsOf(i)) {
+      const b = i.credit ? 'credits' : bucketOf(pt.due);
+      if (detail) { rows.push({ customer: i.c_code, customerName: nm(i), number: i.number, kind: i.kind, date: i.invoice_date, due: i.credit ? null : pt.due, currency: i.cur, open: pt.open, openBase: pt.openBase,
+        bucket: b, days: i.credit ? 0 : Math.max(daysBetween(pt.due, asOf), 0), installment: pt.installment, doc: docOf(i) }); continue; }
       const c = by.get(i.customer_id) || { customer: i.c_code, customerName: nm(i), total: '0', credits: '0', ...Object.fromEntries(labels.map((l) => [l, '0'])) };
-      c[b] = add(c[b], i.openBase); c.total = add(c.total, i.openBase);
+      c[b] = add(c[b], pt.openBase); c.total = add(c.total, pt.openBase);
       by.set(i.customer_id, c);
     }
     const bucketCols = labels.map((l, i) => ({ key: l, label: l === 'current' ? 'sal.col.notDue' : l === 'over' ? 'sal.col.over' : 'sal.col.bucket', labelArgs: l === 'over' ? { d: buckets[buckets.length - 1] } : l === 'current' ? {} : { from: i === 1 ? 1 : buckets[i - 2] + 1, to: buckets[i - 1] }, type: 'amount' }));
@@ -263,9 +278,13 @@ function createReports(services, C, M) {
   }
   function overdue(ctx, q) {
     const asOf = C.today(); const by = new Map();
-    for (const i of openItems(ctx, q, asOf).filter((x) => !x.credit && x.due_date && x.due_date < asOf && D.gt(x.open, '0'))) {
-      const c = by.get(i.customer_id) || { customer: i.c_code, customerName: nm(i), invoices: 0, overdueBase: '0', maxDays: 0, oldestDue: i.due_date };
-      c.invoices += 1; c.overdueBase = add(c.overdueBase, i.openBase); c.maxDays = Math.max(c.maxDays, daysBetween(i.due_date, asOf)); if (i.due_date < c.oldestDue) c.oldestDue = i.due_date;
+    // B7: المتأخر هو الأقساط التي حلّ أجلها فقط (لا كامل رصيد الفاتورة)
+    for (const i of openItems(ctx, q, asOf).filter((x) => !x.credit && x.due_date && D.gt(x.open, '0'))) {
+      const late = partsOf(i).filter((pt) => pt.due && pt.due < asOf);
+      if (!late.length) continue;
+      const oldest = late.reduce((m, pt) => (pt.due < m ? pt.due : m), late[0].due);
+      const c = by.get(i.customer_id) || { customer: i.c_code, customerName: nm(i), invoices: 0, overdueBase: '0', maxDays: 0, oldestDue: oldest };
+      c.invoices += 1; c.overdueBase = add(c.overdueBase, sum(late, 'openBase')); c.maxDays = Math.max(c.maxDays, daysBetween(oldest, asOf)); if (oldest < c.oldestDue) c.oldestDue = oldest;
       by.set(i.customer_id, c);
     }
     const rows = [...by.values()].sort((a, b) => b.maxDays - a.maxDays);
@@ -369,8 +388,9 @@ function createReports(services, C, M) {
   }
   function unpaid(ctx, q) {
     const asOf = C.today(); const soon = C.addDays(asOf, C.settings().due_soon_days);
-    const rows = openItems(ctx, q, asOf).filter((i) => !i.credit && D.gt(i.open, '0')).map((i) => ({ number: i.number, customer: i.c_code, customerName: nm(i), date: i.invoice_date, due: i.due_date, currency: i.cur,
-      total: i.total, open: i.open, openBase: i.openBase, state: i.due_date < asOf ? 'overdue' : i.due_date <= soon ? 'due_soon' : 'not_due', days: daysBetween(asOf, i.due_date), doc: { type: 'invoice', id: i.id } }))
+    // B7: سطر لكل قسط مفتوح (الفاتورة بلا أقساط تبقى سطرًا واحدًا)
+    const rows = openItems(ctx, q, asOf).filter((i) => !i.credit && D.gt(i.open, '0')).flatMap((i) => partsOf(i).map((pt) => ({ number: i.number, customer: i.c_code, customerName: nm(i), date: i.invoice_date, due: pt.due, currency: i.cur,
+      total: i.total, open: pt.open, openBase: pt.openBase, state: pt.due < asOf ? 'overdue' : pt.due <= soon ? 'due_soon' : 'not_due', days: daysBetween(asOf, pt.due), installment: pt.installment, doc: { type: 'invoice', id: i.id } })))
       .filter((r) => !q.state || r.state === q.state);
     return { columns: [col('number'), col('customer'), col('customerName'), col('date', 'date'), col('due', 'date'), col('days', 'int'), col('state', 'text', { i18n: 'sal.due.' }), col('currency'), col('total', 'fc'), col('open', 'fc'), col('openBase', 'amount')],
       rows, totals: { openBase: sum(rows, 'openBase') } };
@@ -580,7 +600,8 @@ function createReports(services, C, M) {
     const open = openItems(ctx, { ...(qq.branchId ? { branchId: qq.branchId } : {}), ...(qq.currencyId ? { currencyId: qq.currencyId } : {}) }, today);
     const debts = open.filter((x) => !x.credit && D.gt(x.open, '0'));
     const arBalance = sum(open, 'openBase');
-    const overdueRows = debts.filter((x) => x.due_date && x.due_date < today);
+    const overdueParts = debts.filter((x) => x.due_date).map((x) => partsOf(x).filter((pt) => pt.due && pt.due < today)).filter((l) => l.length);
+    const overdueRows = overdueParts.flat();
     const topBy = (rows, key, n = 5) => rows.sort((a, b) => D.cmp(b[key], a[key])).slice(0, n);
     const byCust = group(f, (r) => r.customerId, (r) => ({ customerId: r.customerId, customer: r.customer, customerName: r.customerName }));
     const debtBy = new Map();
@@ -592,7 +613,7 @@ function createReports(services, C, M) {
     const drafts = (table) => { const b = ctx.access.sqlFilter('branch_id', qq.branchId); return db.prepare(`SELECT count(*) n FROM ${table} WHERE ${b.sql} AND status IN ('draft', 'approved')`).get(...b.params).n; };
     return {
       baseCurrency: base(), today, from, to, branchId: qq.branchId || null, currencyId: qq.currencyId || null,
-      sales: salesBase, returns: returnsBase, creditNotes: creditsBase, netSales, receipts: receiptsBase, arBalance, overdue: sum(overdueRows, 'openBase'), overdueCount: overdueRows.length,
+      sales: salesBase, returns: returnsBase, creditNotes: creditsBase, netSales, receipts: receiptsBase, arBalance, overdue: sum(overdueRows, 'openBase'), overdueCount: overdueParts.length,
       unpaid: sum(debts, 'openBase'), unpaidCount: debts.length, collectionRatio: D.isZero(D.add(netSales, sum(f, 'taxBase'))) ? null : C.amt(D.div(D.mul(receiptsBase, '100'), D.add(netSales, sum(f, 'taxBase'))), base()),
       topCustomers: topBy(byCust, 'netBase').map((c) => ({ customerId: c.customerId, customer: c.customer, customerName: c.customerName, netBase: c.netBase })),
       topDebtors: topBy([...debtBy.values()].filter((c) => D.gt(c.balance, '0')), 'balance'), byBranch: byBr.map((b) => ({ branch: b.branch, netBase: b.netBase })), trend,

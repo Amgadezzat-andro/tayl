@@ -54,6 +54,8 @@ echo.
 echo [4/4] Creating Desktop shortcut...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\TAYL.lnk'); $s.TargetPath='%CD%\scripts\windows\TAYL-Start.vbs'; $s.WorkingDirectory='%CD%'; $s.IconLocation='%SystemRoot%\System32\shell32.dll,13'; $s.Description='TAYL'; $s.Save()"
 if errorlevel 1 (echo Shortcut was not created. You can run scripts\windows\TAYL-Start.vbs directly.) else (echo Shortcut "TAYL" created on Desktop.)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\TAYL Backup.lnk'); $s.TargetPath='%CD%\scripts\windows\TAYL-Backup.bat'; $s.WorkingDirectory='%CD%'; $s.IconLocation='%SystemRoot%\System32\shell32.dll,7'; $s.Description='TAYL Backup'; $s.Save()"
+if errorlevel 1 (echo Backup shortcut was not created. You can run scripts\windows\TAYL-Backup.bat directly.) else (echo Shortcut "TAYL Backup" created on Desktop.)
 
 echo.
 echo ==========================================

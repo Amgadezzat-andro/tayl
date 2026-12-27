@@ -11,6 +11,8 @@ const { createStock } = require('./stock');
 const { createInvoices } = require('./invoices');
 const { createReceipts } = require('./receipts');
 const { createReports } = require('./reports');
+const { createRefunds } = require('./refunds');
+const PD = require('../../core/print-doc');
 
 /**
  * العملاء والمبيعات والحسابات المدينة (المرحلة 10، الإصدار 1.1.0).
@@ -41,6 +43,7 @@ module.exports = {
       { resource: 'sales_notes', group: G, actions: ['view', 'create', 'approve', 'post', 'print'], special: ['reverse'] },
       { resource: 'sales_returns', group: G, actions: ['view', 'create', 'approve', 'post', 'print'], special: ['reverse'] },
       { resource: 'customer_receipts', group: G, actions: ['view', 'create', 'post', 'print'], special: ['allocate', 'reverse'] },
+      { resource: 'customer_refunds', group: G, actions: ['view', 'create', 'post', 'print'], special: ['reverse'] },   // [v1.3.0 A1]
       { resource: 'customer_reports', group: G, actions: ['view', 'print', 'export'] },
       { resource: 'sales_reports', group: G, actions: ['view', 'print', 'export'] },
       { resource: 'sales_settings', group: G, actions: ['view'], special: ['manage'] },
@@ -52,9 +55,10 @@ module.exports = {
     const ST = createStock(services, C, O, X);
     const INV = createInvoices(services, C, O, ST, X);
     const RC = createReceipts(services, C, X);
+    const RF = createRefunds(services, C, RC);   // [v1.3.0 A1] رد الرصيد الدائن للعميل نقدًا
     Object.assign(X, { invoices: INV, receipts: RC, stock: ST });
     const REP = createReports(services, C, { ...O, invoices: INV, receipts: RC });
-    services.sales = { common: C, customers: CU, quotations: O.quotations, orders: O.orders, deliveries: ST.deliveries, returns: ST.returns, invoices: INV, receipts: RC, reports: REP };
+    services.sales = { refunds: RF, common: C, customers: CU, quotations: O.quotations, orders: O.orders, deliveries: ST.deliveries, returns: ST.returns, invoices: INV, receipts: RC, reports: REP };
 
     // ── التكامل مع الخزينة: لا سند عام على حساب العملاء، وارتداد الشيك يعيد فتح المديونية ──
     services.cashBank.vouchers.addCounterGuard(RC.counterGuard);
@@ -70,7 +74,7 @@ module.exports = {
     services.usage.register('currency', 'sales', used('SELECT 1 FROM sal_customers WHERE currency_id = ? UNION ALL SELECT 1 FROM sal_invoices WHERE currency_id = ? UNION ALL SELECT 1 FROM sal_orders WHERE currency_id = ? UNION ALL SELECT 1 FROM sal_quotations WHERE currency_id = ? LIMIT 1'));
     services.usage.register('payment_term', 'sales', used('SELECT 1 FROM sal_customers WHERE payment_term_id = ? UNION ALL SELECT 1 FROM sal_orders WHERE payment_term_id = ? UNION ALL SELECT 1 FROM sal_invoices WHERE payment_term_id = ? UNION ALL SELECT 1 FROM sal_quotations WHERE payment_term_id = ? LIMIT 1'));
     services.usage.register('payment_method', 'sales', used('SELECT 1 FROM sal_receipts WHERE payment_method_id = ? UNION ALL SELECT 1 FROM sal_customers WHERE payment_method_id = ? LIMIT 1'));
-    services.usage.register('treasury', 'sales', used('SELECT 1 FROM sal_receipts WHERE treasury_id = ? UNION ALL SELECT 1 FROM sal_invoices WHERE cash_treasury_id = ? LIMIT 1'));
+    services.usage.register('treasury', 'sales', used('SELECT 1 FROM sal_receipts WHERE treasury_id = ? UNION ALL SELECT 1 FROM sal_invoices WHERE cash_treasury_id = ? UNION ALL SELECT 1 FROM sal_refunds WHERE treasury_id = ? LIMIT 1'));
     services.usage.register('unit', 'sales', used('SELECT 1 FROM sal_order_lines WHERE unit_id = ? UNION ALL SELECT 1 FROM sal_invoice_lines WHERE unit_id = ? UNION ALL SELECT 1 FROM sal_quotation_lines WHERE unit_id = ? LIMIT 1'));
     services.usage.register('inv_item', 'sales', used('SELECT 1 FROM sal_order_lines WHERE item_id = ? UNION ALL SELECT 1 FROM sal_invoice_lines WHERE item_id = ? UNION ALL SELECT 1 FROM sal_quotation_lines WHERE item_id = ? LIMIT 1'));
     services.usage.register('inv_warehouse', 'sales', used('SELECT 1 FROM sal_deliveries WHERE warehouse_id = ? UNION ALL SELECT 1 FROM sal_orders WHERE warehouse_id = ? UNION ALL SELECT 1 FROM sal_invoices WHERE warehouse_id = ? UNION ALL SELECT 1 FROM sal_returns WHERE warehouse_id = ? OR quarantine_warehouse_id = ? LIMIT 1'));
@@ -82,6 +86,11 @@ module.exports = {
     // [v1.2.1 FIX-07/08] حسابات مراقبة المبيعات: العملاء (لكل حساب وفرع) والبضاعة المسلّمة غير المفوترة (حساب الإعداد الحالي)
     services.ledger.registerControl({ key: 'customers', label: { ar: 'العملاء', en: 'Customers' },
       accounts: () => [...new Set([...C.arControlAccounts(), ...db.prepare('SELECT DISTINCT account_id a FROM sal_ar_entries').all().map((r) => r.a)])],
+      // [v1.2.1 مراجعة] سؤال مفهرس لحساب واحد (sal_ar_entries_account) بدل مسح الدفتر في كل مستند
+      includes: (a) => C.settings().ar_account_id === a || !!db.prepare('SELECT 1 FROM sal_customers WHERE ar_account_id = ? LIMIT 1').get(a)
+        || !!db.prepare('SELECT 1 FROM sal_ar_entries WHERE account_id = ? LIMIT 1').get(a),
+      subledgerFc: () => db.prepare('SELECT branch_id, account_id, currency_id, dec_sum(debit_fc) d, dec_sum(credit_fc) c FROM sal_ar_entries GROUP BY 1, 2, 3').all()
+        .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, currencyId: r.currency_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })),
       subledger: () => db.prepare('SELECT branch_id, account_id, dec_sum(debit) d, dec_sum(credit) c FROM sal_ar_entries GROUP BY branch_id, account_id').all()
         .map((r) => ({ branchId: r.branch_id, accountId: r.account_id, amount: services.decimal.canonical(services.decimal.sub(r.d, r.c)) })) });
     services.ledger.registerControl({ key: 'gdni', label: { ar: 'بضاعة مسلّمة غير مفوترة', en: 'Goods delivered not invoiced' },
@@ -102,6 +111,10 @@ module.exports = {
       for (const r of db.prepare(`SELECT r.id, r.number FROM sal_receipts r WHERE r.status IN ('posted', 'reversed', 'bounced') AND NOT EXISTS (SELECT 1 FROM trs_vouchers v WHERE v.id = r.voucher_id AND v.number = r.number)`).all()) {
         problems.push({ type: 'SALES_RECEIPT_VOUCHER_MISMATCH', receipt: r.number });
       }
+      // [v1.3.0 A1] كل رد مرحّل له سند صرف داخلي بنفس رقمه، ولا يتجاوز مجموع المسترد من مصدر متبقيه
+      for (const r of db.prepare(`SELECT f.number FROM sal_refunds f WHERE f.status IN ('posted', 'reversed') AND NOT EXISTS (SELECT 1 FROM trs_vouchers v WHERE v.id = f.voucher_id AND v.number = f.number AND v.kind = 'payment')`).all()) {
+        problems.push({ type: 'SALES_REFUND_VOUCHER_MISMATCH', refund: r.number });
+      }
       return problems;
     });
 
@@ -110,7 +123,7 @@ module.exports = {
     const anyOf = (ctx, perms) => { if (!perms.some((p) => ctx.access.can(p))) throw new HttpError(403, 'FORBIDDEN', 'لا تملك صلاحية تنفيذ هذه العملية'); };
     const body = async (ctx) => (await ctx.body()) || {};
     const USE = ['sales.view', 'customers.view', 'quotations.create', 'sales_orders.create', 'sales_deliveries.create', 'sales_invoices.create', 'sales_notes.create', 'sales_returns.create',
-      'customer_receipts.create', 'customer_reports.view', 'sales_reports.view', 'sales_settings.manage'];
+      'customer_receipts.create', 'customer_refunds.view', 'customer_refunds.create', 'customer_reports.view', 'sales_reports.view', 'sales_settings.manage'];
     const use = (ctx) => anyOf(ctx, USE);
 
     // ── الثوابت والقوائم المرجعية لنماذج المبيعات ──
@@ -228,6 +241,13 @@ module.exports = {
       allocate: ['customer_receipts.allocate', (ctx, id, b) => { const r = RC.allocate(ctx, id, b); return { ...r, document: RC.get(ctx, id) }; }],
       reverse: ['customer_receipts.reverse', (ctx, id, b) => { const r = RC.reverse(ctx, id, b); return { ...r, document: RC.get(ctx, id) }; }],
     });
+    // [v1.3.0 A1] رد الرصيد الدائن للعميل نقدًا
+    doc('refunds', RF, { view: 'customer_refunds.view', create: 'customer_refunds.create' }, {
+      cancel: ['customer_refunds.create', (ctx, id) => RF.get(ctx, RF.cancel(ctx, id))],
+      post: ['customer_refunds.post', (ctx, id, b) => { const r = RF.post(ctx, id, b); return { ...r, document: RF.get(ctx, id) }; }],
+      reverse: ['customer_refunds.reverse', (ctx, id, b) => { const r = RF.reverse(ctx, id, b); return { ...r, document: RF.get(ctx, id) }; }],
+    });
+    router.get(`${B}/customers/:id/refundable`, { auth: true }, (ctx) => { anyOf(ctx, ['customer_refunds.view', 'customer_refunds.create']); return { items: RF.refundable(ctx, idParam(ctx.params.id)) }; });
     router.post(`${B}/credits/apply`, P('customer_receipts.allocate'), async (ctx) => RC.applyCredit(ctx, await body(ctx)));
     router.post(`${B}/settlements/:id/reverse`, P('customer_receipts.allocate'), async (ctx) => RC.unapply(ctx, idParam(ctx.params.id), await body(ctx)));
 
@@ -251,10 +271,29 @@ module.exports = {
       const nmx = (o) => (o ? `${o.code || ''} ${lang === 'ar' ? o.nameAr || '' : o.nameEn || ''}`.trim() : '');
       const out = build(d, t, lang, nmx);
       audit.fromCtx(ctx, { action: 'sales.document_printed', source: 'sales', entityType: `sal_${kind.replace(/s$/, '').replace(/ie$/, 'y')}`, entityId: d.id, details: { number: d.number, lang } });
+      const issuedAt = `${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+      // [B1] القالب الرسمي (الشركة/العميل/بيانات المستند/السطور/الإجماليات/ملخص الضريبة/الملاحظات) بجانب الحمولة القديمة.
+      const doc = out.doc ? PD.buildDoc({ lang, t, company, title: out.title, number: d.number, status: t('sal.status.' + d.status), draft: d.status === 'draft',
+        ...out.doc, columns: out.columns.map((c, i) => ({ label: t(c), num: (out.doc.numCols || []).includes(i) })), rows: out.rows,
+        notes: [...(out.doc.notes || []), ...(st.print_terms && out.terms ? [`${t('sal.printTerms')}: ${st.print_terms}`] : [])], footer: st.print_footer || null, issuedAt }) : undefined;
       return { title: out.title, meta: [`${t('fs.company')}: ${lang === 'ar' ? company.nameAr || '' : company.nameEn || ''}`, ...out.meta, ...(st.print_terms && out.terms ? [`${t('sal.printTerms')}: ${st.print_terms}`] : []),
-        ...(st.print_footer ? [st.print_footer] : []), `${t('fs.issuedAt')}: ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`],
-      columns: out.columns.map((c) => t(c)), rows: out.rows };
+        ...(st.print_footer ? [st.print_footer] : []), `${t('fs.issuedAt')}: ${issuedAt}`],
+      columns: out.columns.map((c) => t(c)), rows: out.rows, ...(doc ? { doc } : {}) };
     });
+    // [B1] بيانات العميل الضريبية والعنوان للقالب الرسمي.
+    const partyOf = (d, t, lang) => {
+      const c = C.customerRow(d.customerId) || {};
+      const showTax = C.settings().print_show_tax_number === 1;
+      return { label: t('sal.col.customer'), code: c.code || '', name: PD.pickLang(lang, c.name_ar, c.name_en), nameAr: c.name_ar || '', nameEn: c.name_en || '',
+        taxNumber: showTax ? c.tax_number || null : null, registrationNo: c.registration_no || null, address: c.address || null, city: c.city || null,
+        governorate: c.governorate || null, country: c.country || null, phone: c.phone || null, email: c.email || null,
+        labels: { taxNumber: t('sal.taxNumber'), registrationNo: t('sal.registrationNo'), address: t('sal.address'), phone: t('sal.phone'), email: t('sal.email') } };
+    };
+    const taxCodeName = (lang) => (id) => { const r = id ? db.prepare('SELECT code, name_ar, name_en FROM sal_tax_codes WHERE id = ?').get(id) : null; return r ? PD.pickLang(lang, r.name_ar, r.name_en) : ''; };
+    const taxBlock = (d, t, lang, lines) => ({ columns: [t('sal.col.taxName'), t('sal.col.taxRate'), t('sal.col.taxable'), t('sal.col.tax')],
+      rows: PD.taxSummary(D, lines, taxCodeName(lang)).map((g) => [g.name, D.format(g.rate, 'rate') + '%', money(g.taxable, d.currency), money(g.tax, d.currency)]) });
+    const branchName = (id, lang) => { const b = C.brief('branches', id); return b ? `${b.code} ${PD.pickLang(lang, b.nameAr, b.nameEn)}`.trim() : ''; };
+    const termName = (id, lang) => { const p = id ? C.brief('payment_terms', id) : null; return p ? PD.pickLang(lang, p.nameAr, p.nameEn) : ''; };
     const itemName = (l, lang) => (l.itemCode ? `${l.itemCode} ${lang === 'ar' ? l.itemNameAr || '' : l.itemNameEn || ''}` : l.description || '');
     const money = (x, cur) => D.format(x, 'amount', cur);
     const docLines = (d, lang) => d.lines.map((l) => [itemName(l, lang), l.unitCode || '', D.format(l.qty, 'quantity'), D.format(l.unitPrice, 'unit_price'),
@@ -273,7 +312,18 @@ module.exports = {
       meta: [`${t('sal.col.customer')}: ${nmx(d.customer)}`, ...taxNo(d, t), `${t('sal.col.date')}: ${d.invoiceDate}`, `${t('sal.col.due')}: ${d.dueDate || ''}`, `${t('sal.saleType.' + d.saleType)}`,
         `${t('fs.currency')}: ${d.currency} (${d.rate})`, ...(d.relatedInvoice ? [`${t('sal.relatedInvoice')}: ${d.relatedInvoice.number}`] : []), ...(d.reason ? [`${t('sal.reason')}: ${d.reason}`] : []),
         ...totalsMeta(d, t), `${t('sal.col.paid')}: ${money(d.paid, d.currency)}`, `${t('sal.col.outstanding')}: ${money(d.outstanding, d.currency)}`, ...(d.glNumber ? [`${t('sal.glNumber')}: ${d.glNumber}`] : [])],
-      columns: LINE_COLS, rows: docLines(d, lang) }));
+      columns: LINE_COLS, rows: docLines(d, lang),
+      doc: { numCols: [2, 3, 4, 5, 6, 7], party: partyOf(d, t, lang),
+        fields: [{ label: t('sal.col.number'), value: d.number || t('sal.status.draft') }, { label: t('sal.col.date'), value: d.invoiceDate }, { label: t('sal.col.branch'), value: branchName(d.branchId, lang) },
+          { label: t('sal.col.saleType'), value: t('sal.saleType.' + d.saleType) }, { label: t('sal.col.due'), value: d.dueDate || '' }, { label: t('sal.paymentTerm'), value: termName(d.paymentTermId, lang) },
+          { label: t('fs.currency'), value: d.currency }, { label: t('sal.col.rate'), value: d.currency !== d.baseCurrency ? d.rate : '' },
+          { label: t('sal.relatedInvoice'), value: d.relatedInvoice ? d.relatedInvoice.number : '' }, { label: t('sal.col.customerRef'), value: d.customerRef || '' },
+          { label: t('sal.reason'), value: d.reason || '' }, { label: t('sal.glNumber'), value: d.glNumber || '' }],
+        totals: [{ label: t('sal.col.gross'), value: money(d.gross, d.currency) }, { label: t('sal.col.discount'), value: money(d.discount, d.currency) },
+          { label: t('sal.col.taxable'), value: money(d.net, d.currency) }, { label: t('sal.col.tax'), value: money(d.tax, d.currency) },
+          { label: t('sal.col.total'), value: `${money(d.total, d.currency)} ${d.currency}`, grand: true },
+          ...(d.kind !== 'credit_note' && d.status === 'posted' ? [{ label: t('sal.col.paid'), value: money(d.paid, d.currency) }, { label: t('sal.col.outstanding'), value: `${money(d.outstanding, d.currency)} ${d.currency}` }] : [])],
+        tax: taxBlock(d, t, lang, d.lines), notes: [d.notes] } }));
     printDoc('deliveries', ['sales_deliveries.print'], DL.get, (d, t, lang, nmx) => ({ title: `${t('sal.doc.delivery')} ${d.number || t('sal.status.draft')}`,
       meta: [`${t('sal.col.customer')}: ${nmx(d.customer)}`, `${t('sal.col.date')}: ${d.deliveryDate}`, `${t('sal.col.warehouse')}: ${nmx(d.warehouse)}`, ...(d.order ? [`${t('sal.doc.order')}: ${d.order.number}`] : []),
         ...(d.receiverName ? [`${t('sal.receiverName')}: ${d.receiverName}`] : [])],
@@ -281,7 +331,16 @@ module.exports = {
     printDoc('returns', ['sales_returns.print'], RT.get, (d, t, lang, nmx) => ({ title: `${t('sal.doc.return')} ${d.number || t('sal.status.draft')}`,
       meta: [`${t('sal.col.customer')}: ${nmx(d.customer)}`, `${t('sal.col.date')}: ${d.returnDate}`, `${t('sal.doc.invoice')}: ${d.invoice.number}`, `${t('sal.reason')}: ${d.reason}`, `${t('sal.col.total')}: ${money(d.total, d.currency)} ${d.currency}`],
       columns: ['sal.col.item', 'sal.col.qty', 'sal.col.disposition', 'sal.col.net', 'sal.col.tax', 'sal.col.total'],
-      rows: d.lines.map((l) => [itemName(l, lang), D.format(l.qty, 'quantity'), t('sal.disp.' + l.disposition), money(l.net, d.currency), money(l.tax, d.currency), money(l.total, d.currency)]) }));
+      rows: d.lines.map((l) => [itemName(l, lang), D.format(l.qty, 'quantity'), t('sal.disp.' + l.disposition), money(l.net, d.currency), money(l.tax, d.currency), money(l.total, d.currency)]),
+      doc: { numCols: [1, 3, 4, 5], party: partyOf(d, t, lang),
+        fields: [{ label: t('sal.col.number'), value: d.number || t('sal.status.draft') }, { label: t('sal.col.date'), value: d.returnDate }, { label: t('sal.col.branch'), value: branchName(d.branchId, lang) },
+          { label: t('sal.relatedInvoice'), value: d.invoice ? d.invoice.number : '' }, { label: t('fs.currency'), value: d.currency }, { label: t('sal.col.rate'), value: d.currency !== d.baseCurrency ? d.rate : '' },
+          { label: t('sal.reason'), value: d.reason || '' }, { label: t('sal.glNumber'), value: d.glNumber || '' }],
+        totals: [{ label: t('sal.col.gross'), value: money(d.gross, d.currency) }, { label: t('sal.col.discount'), value: money(d.discount, d.currency) },
+          { label: t('sal.col.taxable'), value: money(d.net, d.currency) }, { label: t('sal.col.tax'), value: money(d.tax, d.currency) },
+          { label: t('sal.col.total'), value: `${money(d.total, d.currency)} ${d.currency}`, grand: true }],
+        tax: taxBlock(d, t, lang, db.prepare('SELECT il.tax_code_id taxCodeId, il.tax_rate taxRate, rl.net, rl.tax FROM sal_return_lines rl JOIN sal_invoice_lines il ON il.id = rl.invoice_line_id WHERE rl.return_id = ? ORDER BY rl.line_no').all(d.id)),
+        notes: d.lines.map((l) => l.notes) } }));
     printDoc('receipts', ['customer_receipts.print'], RC.get, (d, t, lang, nmx) => ({ title: `${t('sal.doc.receipt')} ${d.number || t('sal.status.draft')}`,
       meta: [`${t('sal.col.customer')}: ${nmx(d.customer)}`, `${t('sal.col.date')}: ${d.receiptDate}`, `${t('sal.col.treasury')}: ${nmx(d.treasury)}`, `${t('sal.col.method')}: ${t('sal.method.' + d.method)}`,
         `${t('sal.col.amount')}: ${money(d.amount, d.currency)} ${d.currency}`, ...(d.reference ? [`${t('sal.col.reference')}: ${d.reference}`] : []), `${t('sal.col.unallocated')}: ${money(d.unallocated, d.currency)}`],

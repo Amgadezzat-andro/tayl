@@ -143,7 +143,30 @@ module.exports = {
       const parts = decimal.allocate(total, snap.lines.map((l) => l.percent), 'amount', currency);
       return snap.lines.map((l, i) => ({ seq: l.seq, dueDate: addDays(docDate, l.dueDays), percent: l.percent, amount: parts[i] }));
     }
-    services.paymentTerms = { ...terms, snapshot, schedule, buildLines };
+    /**
+     * أعمار الديون حسب الأقساط (B7): يوزّع رصيد مستند مرحّل على أقساط لقطة شرطه المحفوظة، والمسدَّد يُخصم من الأقدم استحقاقًا أولًا (FIFO).
+     * bases: تواريخ الأساس المحتملة (تاريخ المستند، أو نهاية شهره)؛ يُعتمد الأساس الذي يطابق فيه أطول قسط تاريخَ الاستحقاق المحفوظ على المستند.
+     * يعيد null (فيبقى المستند بتاريخ استحقاق واحد) إذا: لا لقطة/قسط واحد، أو تاريخ الاستحقاق المحفوظ يدوي لا يطابق أطول قسط، أو الرصيد سالب/المسدَّد سالب.
+     * parts: [{ total, paid }] لكل عملة (مثلًا المبلغ بعملة المستند وبالأساسية) مع رمز عملتها؛ مجموع المفتوح لكل جزء = total − paid بالضبط (توزيع أكبر الباقي).
+     */
+    function openInstallments(snap, { dueDate, bases, parts }) {
+      const lines = snap && Array.isArray(snap.lines) ? snap.lines : [];
+      if (lines.length < 2 || !dueDate) return null;
+      const sorted = lines.map((l, i) => ({ ...l, i })).sort((a, b) => a.dueDays - b.dueDays || a.seq - b.seq);
+      const maxDays = sorted[sorted.length - 1].dueDays;
+      const baseDate = (bases || []).find((b) => b && addDays(b, maxDays) === dueDate);
+      if (!baseDate) return null;
+      const split = [];
+      for (const { total, paid, currency } of parts) {
+        const tot = decimal.canonical(total || '0'); let rest = decimal.canonical(paid || '0');
+        if (decimal.lt(tot, '0') || decimal.lt(rest, '0') || decimal.gt(rest, tot)) return null;
+        let alloc;
+        try { alloc = decimal.allocate(tot, sorted.map((l) => l.percent), 'amount', currency); } catch { return null; }
+        split.push(alloc.map((a) => { const take = decimal.lt(a, rest) ? a : rest; rest = decimal.canonical(decimal.sub(rest, take)); return decimal.canonical(decimal.sub(a, take)); }));
+      }
+      return sorted.map((l, k) => ({ seq: l.seq, no: k + 1, count: sorted.length, dueDate: addDays(baseDate, l.dueDays), percent: l.percent, open: split.map((s) => s[k]) }));
+    }
+    services.paymentTerms = { ...terms, snapshot, schedule, buildLines, openInstallments };
     services.paymentMethods = methods;
 
     registerMasterRoutes(router, terms, { base: '/api/payment-terms', resource: 'payment_terms', exportFile: 'payment-terms' });

@@ -234,7 +234,15 @@ TAYL.views = TAYL.views || {};
         el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
           el('thead', null, el('tr', null, ['ledger.accountCode', 'ledger.accountName', 'ledger.branch', 'ledger.currency', 'ledger.subledger', 'ledger.glValue', 'ledger.subledgerValue',
             'ledger.difference', 'ledger.glSources', 'ledger.status'].map((k) => el('th', { text: t(k) })))),
-          el('tbody', null, rows.length ? rows : el('tr', null, el('td', { colspan: '10', class: 'muted', text: t('ledger.noData') })))))));
+          el('tbody', null, rows.length ? rows : el('tr', null, el('td', { colspan: '10', class: 'muted', text: t('ledger.noData') }))))),
+        // [v1.2.1 مراجعة] المطابقة بالمبلغ الأصلي لكل عملة أجنبية
+        el('h3', { text: t('ledger.fcReconTitle') }), el('p', { class: 'muted', text: t('ledger.fcReconIntro') }),
+        el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
+          el('thead', null, el('tr', null, ['ledger.accountCode', 'ledger.branch', 'ledger.currency', 'ledger.subledger', 'ledger.glValue', 'ledger.subledgerValue', 'ledger.difference', 'ledger.status']
+            .map((k) => el('th', { text: t(k) })))),
+          el('tbody', null, (r.fcRows || []).length ? r.fcRows.map((x) => el('tr', null, el('td', null, el('code', { dir: 'ltr', text: x.account })), el('td', { text: x.branch }), el('td', { text: x.currency }),
+            el('td', { text: x.controls.map((k) => t('ledger.control.' + k)).join(' / ') }), el('td', { class: 'num-col' }, num(x.gl)), el('td', { class: 'num-col' }, num(x.subledger)),
+            el('td', { class: 'num-col' }, num(x.difference)), el('td', null, badge(x.ok ? 'ledger.reconOk' : 'ledger.reconDiff', x.ok ? 'ok' : 'bad')))) : el('tr', null, el('td', { colspan: '8', class: 'muted', text: t('ledger.noData') })))))));
     },
   };
 })();

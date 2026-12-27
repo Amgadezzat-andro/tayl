@@ -539,6 +539,8 @@ function createInvoices(services, C, P, S) {
     if (inv.status !== 'posted') fail(409, 'NOT_POSTED', 'الفاتورة غير مرحّلة');
     const st = db.prepare('SELECT 1 FROM pur_settlements WHERE (invoice_id = ? OR credit_id = ?) AND reversed = 0 LIMIT 1').get(id, id);
     if (st) fail(409, 'INVOICE_SETTLED', 'على المستند سداد أو تسويات فعالة؛ ألغِ التسويات/اعكس السداد أولًا');
+    const rf = db.prepare("SELECT f.number FROM pur_refund_lines l JOIN pur_refunds f ON f.id = l.refund_id WHERE l.credit_id = ? AND f.status = 'posted' LIMIT 1").get(id);
+    if (rf) fail(409, 'SOURCE_HAS_REFUNDS', 'استُرد من هذا الإشعار مبلغ نقدًا؛ اعكس مستند الاسترداد أولًا', { refund: rf.number });   // [v1.3.0 A1]
     const notes = db.prepare("SELECT number FROM pur_invoices WHERE original_invoice_id = ? AND status = 'posted' LIMIT 1").get(id);
     if (notes) fail(409, 'INVOICE_HAS_NOTES', 'على الفاتورة إشعارات مرحّلة؛ اعكسها أولًا', { document: notes.number });
     if (inv.kind !== 'credit_note') {
@@ -584,7 +586,11 @@ function createInvoices(services, C, P, S) {
   function outstanding(i) {
     const s = db.prepare('SELECT dec_sum(dec_add(amount, discount)) a, dec_sum(invoice_base) b FROM pur_settlements WHERE invoice_id = ? AND reversed = 0').get(i.id);
     const c = db.prepare("SELECT dec_sum(amount) a, dec_sum(source_base) b FROM pur_settlements WHERE credit_id = ? AND reversed = 0").get(i.id);
-    if (i.kind === 'credit_note') return { fc: D.canonical(D.sub(i.total, c.a || '0')), base: D.canonical(D.sub(i.base_total || '0', c.b || '0')) };
+    if (i.kind === 'credit_note') {
+      // [v1.3.0 A1] والمسترد نقدًا من الإشعار (استردادات مرحّلة غير معكوسة)
+      const r = db.prepare("SELECT dec_sum(l.amount) a, dec_sum(l.source_base) b FROM pur_refund_lines l JOIN pur_refunds f ON f.id = l.refund_id WHERE l.credit_id = ? AND f.status = 'posted'").get(i.id);
+      return { fc: D.canonical(D.sub(D.sub(i.total, c.a || '0'), r.a || '0')), base: D.canonical(D.sub(D.sub(i.base_total || '0', c.b || '0'), r.b || '0')) };
+    }
     return { fc: D.canonical(D.sub(i.total, s.a || '0')), base: D.canonical(D.sub(i.base_total || '0', s.b || '0')) };
   }
 

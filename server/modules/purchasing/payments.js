@@ -12,6 +12,15 @@ const { validator } = require('../../core/validate');
  * السداد: دفعة واحدة لعدة فواتير، وعدة دفعات لفاتورة؛ الخصم المكتسب (النقدي) منفصل؛ الجزء غير المخصص دفعة مقدمة موثقة
  * (صلاحية + سبب) — لا سداد زائد صامت. فرق العملة المحقق = نصيب الفاتورة بالأساسي − نصيب السند بالأساسي (حسابا الربح/الخسارة).
  * التسويات اللاحقة: تطبيق دفعة مقدمة أو إشعار دائن على فاتورة (بقيد عند وجود فرق صرف)، وإلغاؤها بعكس موثق.
+ *
+ * [v1.3.0 B6] السداد بشيك (رقم + تاريخ استحقاق، من حساب بنكي): لا يُخفَّض البنك عند الترحيل. يُرحَّل سند صرف **داخلي** في الخزينة
+ * (حساب الموردين للمورد مدين ← شيكات صادرة مستحقة دائن) فيُسجَّل الشيك في سجل الشيكات الصادرة «مُصدَر»، وقيد المشتريات نفسه كما هو
+ * مع استبدال سطر الخزينة بسطر دائن على حساب الموردين للمورد (يقابل مدين السند) ⇒ أثر صافٍ: الموردين/المقدمات مدين، شيكات صادرة دائن.
+ * دفتر المورد: حركات السداد على الفواتير/المقدمة كما في السداد النقدي + زوج متقابل على حساب الموردين (مدين بقيد الخزينة، دائن بقيد المشتريات)
+ * يربط سطري الحساب في الأستاذ بمستنديهما (مطابقة بالقيمة وبالعملة وتقرير المطابقة).
+ * الصرف لاحقًا بإجراء «صرف» القائم في سجل الشيكات (شيكات صادرة ← البنك). العكس متاح ما دام الشيك غير مصروف (مُصدَر/مُسلَّم/مقدَّم):
+ * يعكس السند الداخلي (الشيك «ملغى») وقيد المشتريات وحركات الدفتر ⇒ تعود الفواتير مستحقة. بعد الصرف: العكس ممنوع (CHEQUE_CLEARED).
+ * إلغاء الشيك أو عكس سنده مباشرة من الخزينة ممنوع (SUPPLIER_CHEQUE_USE_PAYMENT): يعكس أثر الأستاذ دون التسويات فيترك الفواتير «مسددة».
  */
 function createPayments(services, C, I) {
   const { db, audit } = services;
@@ -44,7 +53,7 @@ function createPayments(services, C, I) {
   function parse(body, partial) {
     const d = validator(body, { partial }).id('supplierId', { required: !partial }).id('branchId', { required: !partial }).id('treasuryId', { required: !partial }).id('paymentMethodId')
       .str('payDate', { required: !partial, pattern: C.DATE_RE }).str('advanceReason', { min: 3, max: 500, multiline: true }).str('reference', { max: 60 })
-      .str('notes', { max: 1000, multiline: true }).done();
+      .str('notes', { max: 1000, multiline: true }).str('chequeNo', { max: 40 }).str('chequeBank', { max: 120 }).str('chequeDueDate', { pattern: C.DATE_RE }).done();
     if (!partial || body.amount !== undefined) d.amount = C.dec(body.amount, 'amount', 'amount', { positive: true });
     if (!partial || body.allocations !== undefined) {
       const a = body.allocations ?? [];
@@ -58,6 +67,19 @@ function createPayments(services, C, I) {
       if (new Set(d.allocations.map((x) => x.invoiceId)).size !== d.allocations.length) throw bad('allocations', 'DUPLICATE');
     }
     return d;
+  }
+  /** [v1.3.0 B6] حقول الشيك: الرقم والاستحقاق معًا، من حساب بنكي، والاستحقاق لا يسبق تاريخ السداد، وطريقة الدفع (إن وُجدت) من نوع شيك. */
+  function chequeOk(ctx, n, t) {
+    if (n.cheque_no == null && n.cheque_due_date == null) { if (n.cheque_bank != null) throw bad('chequeNo', 'REQUIRED'); return false; }
+    if (n.cheque_no == null) throw bad('chequeNo', 'REQUIRED');
+    if (n.cheque_due_date == null) throw bad('chequeDueDate', 'REQUIRED');
+    if (t.kind !== 'bank') throw bad('chequeNo', 'CHEQUE_NEEDS_BANK');
+    if (n.cheque_due_date < n.pay_date) throw bad('chequeDueDate', 'BEFORE_PAY_DATE');
+    if (n.payment_method_id != null) {
+      const m = services.paymentMethods.assertUsable(n.payment_method_id, ctx);
+      if (m.kind && m.kind !== 'cheque') throw bad('paymentMethodId', 'NOT_CHEQUE_METHOD');
+    }
+    return true;
   }
   function checkAllocations(p, allocs) {
     const code = C.cur(p.currency_id).code;
@@ -81,6 +103,47 @@ function createPayments(services, C, I) {
     for (const a of allocs) ins.run(id, a.invoiceId, a.amount, a.discount);
   }
 
+  /**
+   * [v1.3.0 B6] سند الصرف الداخلي للشيك: حساب الموردين للمورد مدين ← شيكات صادرة دائن، وسجل الشيك «مُصدَر» (القيد والسجل في الخزينة).
+   * بسعر الدفعة نفسه (أساسي السند = أساسي الدفعة)، وبلا دورة اعتماد سندات الصرف (ترحيل الدفعة بصلاحيتها هو الاعتماد).
+   * ثم زوج حركات دفتر المورد على حساب الموردين: مدين بقيد الخزينة، دائن بقيد المشتريات (سطر المقابلة).
+   */
+  function issueCheque(ctx, p, s, t, number, PB, apAcc, j, body) {
+    const V = services.cashBank.vouchers;
+    const party = `${s.code} — ${s.name_ar}`.slice(0, 200);
+    const vid = V.create(ctx, 'payment', { treasuryId: t.id, voucherDate: p.pay_date, partyType: 'supplier', supplierId: s.id, partyName: party, counterAccountId: apAcc,
+      purpose: `سداد مورد ${number} — ${party}`.slice(0, 300), method: 'cheque', amount: p.amount, chequeNo: p.cheque_no, ...(p.cheque_bank ? { chequeBank: p.cheque_bank } : {}),
+      chequeDueDate: p.cheque_due_date, ...(p.payment_method_id ? { paymentMethodId: p.payment_method_id } : {}) },
+    { internal: true, rate: { rate: p.rate, rateId: p.rate_id, rateSource: p.rate_source, rateReason: p.rate_reason } });
+    const r = V.post(ctx, 'payment', vid, { ...(body.periodReason ? { periodReason: body.periodReason } : {}) }, { internal: true, skipApproval: true });
+    const v = db.prepare('SELECT * FROM trs_vouchers WHERE id = ?').get(vid);
+    if (!D.eq(v.base_amount, PB)) fail(409, 'RATE_MISMATCH', 'أساسي سند الشيك يختلف عن أساسي الدفعة', { voucher: v.base_amount, payment: PB });
+    const e = { date: p.pay_date, branchId: p.branch_id, supplierId: s.id, ledger: 'ap', docKind: 'payment', docId: p.id, docNumber: number, accountId: apAcc, currencyId: p.currency_id };
+    C.apEntry({ ...e, debitFc: p.amount, debit: PB, glSource: 'treasury', journalId: v.journal_id, description: `شيك ${p.cheque_no} — ${v.number}` });
+    C.apEntry({ ...e, creditFc: p.amount, credit: PB, journalId: j.journalId, description: `شيك ${p.cheque_no} — ${v.number}` });
+    return { id: vid, number: v.number, glNumber: r.glNumber };
+  }
+  function chequeInfo(p) {
+    if (!p.voucher_id) return { voucherId: null, voucherNumber: null, cheque: null };
+    const v = db.prepare('SELECT number FROM trs_vouchers WHERE id = ?').get(p.voucher_id);
+    const c = db.prepare('SELECT id, status, status_date statusDate, due_date dueDate, cheque_no chequeNo FROM trs_cheques WHERE voucher_id = ?').get(p.voucher_id) || null;
+    return { voucherId: p.voucher_id, voucherNumber: v ? v.number : null, cheque: c };
+  }
+  /** [v1.3.0 B6] حراس الخزينة لشيكات الدفعات: لا إلغاء للشيك ولا عكس مباشر لسنده — العكس من دفعة المورد (يعيد الفواتير مستحقة). */
+  const linkedPayment = (voucherId) => db.prepare('SELECT number FROM pur_payments WHERE voucher_id = ?').get(voucherId);
+  const chequeHooks = {
+    onCheque(ctx, { action, voucher }) {
+      if (action !== 'cancel' || !voucher) return;
+      const p = linkedPayment(voucher.id);
+      if (p) fail(409, 'SUPPLIER_CHEQUE_USE_PAYMENT', 'الشيك صادر لسداد مورد؛ ألغِه بعكس دفعة المورد (تعود الفواتير مستحقة)', { payment: p.number });
+    },
+    reverseGuard(ctx, kind, v) {
+      if (kind !== 'payment') return;
+      const p = linkedPayment(v.id);
+      if (p) fail(409, 'SUPPLIER_CHEQUE_USE_PAYMENT', 'السند صادر لسداد مورد بشيك؛ يُعكس من دفعة المورد', { payment: p.number });
+    },
+  };
+
   const payments = {
     create(ctx, body) {
       need(ctx, 'purchasing_payments.create');
@@ -89,15 +152,17 @@ function createPayments(services, C, I) {
         ctx.access.assertBranch(d.branchId);
         const s = C.assertSupplier(ctx, d.supplierId, d.branchId);
         const t = treasuryOk(ctx, d.treasuryId, d.branchId, null, d.paymentMethodId);
+        chequeOk(ctx, { cheque_no: d.chequeNo ?? null, cheque_bank: d.chequeBank ?? null, cheque_due_date: d.chequeDueDate ?? null, pay_date: d.payDate, payment_method_id: d.paymentMethodId ?? null }, t);
         const rate = C.rateFor(ctx, t.currency_id, d.payDate, body);
         const row = { supplier_id: s.id, currency_id: t.currency_id, amount: d.amount };
         const adv = checkAllocations(row, d.allocations);
         if (!D.isZero(adv) && !d.advanceReason) fail(409, 'ADVANCE_REASON_REQUIRED', 'المبلغ غير المخصص دفعة مقدمة: السبب إلزامي (لا سداد زائد صامت)', { unallocated: adv });
         const id = Number(db.prepare(`INSERT INTO pur_payments (branch_id, supplier_id, treasury_id, payment_method_id, pay_date, currency_id, rate, rate_id, rate_source, rate_reason, amount, advance_amount,
-          advance_reason, reference, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(d.branchId, s.id, t.id, d.paymentMethodId ?? null, d.payDate, t.currency_id,
-          rate.rate, rate.rateId, rate.rateSource, rate.rateReason, d.amount, adv, D.isZero(adv) ? null : d.advanceReason ?? null, d.reference ?? null, d.notes ?? null, ctx.user.id).lastInsertRowid);
+          advance_reason, reference, notes, created_by, cheque_no, cheque_bank, cheque_due_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(d.branchId, s.id, t.id, d.paymentMethodId ?? null, d.payDate, t.currency_id,
+          rate.rate, rate.rateId, rate.rateSource, rate.rateReason, d.amount, adv, D.isZero(adv) ? null : d.advanceReason ?? null, d.reference ?? null, d.notes ?? null, ctx.user.id,
+          d.chequeNo ?? null, d.chequeBank ?? null, d.chequeDueDate ?? null).lastInsertRowid);
         writeAllocations(id, d.allocations);
-        audit.fromCtx(ctx, { action: 'purchasing.payment_created', source: 'purchasing', entityType: 'pur_payment', entityId: id, details: { supplier: s.code, amount: d.amount, allocations: d.allocations.length, advance: adv } });
+        audit.fromCtx(ctx, { action: 'purchasing.payment_created', source: 'purchasing', entityType: 'pur_payment', entityId: id, details: { supplier: s.code, amount: d.amount, allocations: d.allocations.length, advance: adv, ...(d.chequeNo ? { cheque: d.chequeNo, due: d.chequeDueDate } : {}) } });
         return id;
       });
     },
@@ -112,15 +177,17 @@ function createPayments(services, C, I) {
         ctx.access.assertBranch(n.branch_id);
         C.assertSupplier(ctx, n.supplier_id, n.branch_id);
         const t = treasuryOk(ctx, n.treasury_id, n.branch_id, null, n.payment_method_id);
+        for (const [k, c] of [['chequeNo', 'cheque_no'], ['chequeBank', 'cheque_bank'], ['chequeDueDate', 'cheque_due_date']]) n[c] = k in d ? d[k] : p[c];
+        chequeOk(ctx, n, t);
         const rate = C.rateFor(ctx, t.currency_id, n.pay_date, body);
         const allocs = d.allocations ?? db.prepare('SELECT invoice_id invoiceId, amount, discount FROM pur_payment_lines WHERE payment_id = ?').all(id);
         const adv = checkAllocations({ supplier_id: n.supplier_id, currency_id: t.currency_id, amount: n.amount }, allocs);
         const reason = 'advanceReason' in d ? d.advanceReason : p.advance_reason;
         if (!D.isZero(adv) && !reason) fail(409, 'ADVANCE_REASON_REQUIRED', 'المبلغ غير المخصص دفعة مقدمة: السبب إلزامي', { unallocated: adv });
         db.prepare(`UPDATE pur_payments SET supplier_id = ?, branch_id = ?, treasury_id = ?, payment_method_id = ?, pay_date = ?, currency_id = ?, rate = ?, rate_id = ?, rate_source = ?, rate_reason = ?,
-          amount = ?, advance_amount = ?, advance_reason = ?, reference = ?, notes = ?, updated_at = ${stamp} WHERE id = ?`)
+          amount = ?, advance_amount = ?, advance_reason = ?, reference = ?, notes = ?, cheque_no = ?, cheque_bank = ?, cheque_due_date = ?, updated_at = ${stamp} WHERE id = ?`)
           .run(n.supplier_id, n.branch_id, t.id, n.payment_method_id, n.pay_date, t.currency_id, rate.rate, rate.rateId, rate.rateSource, rate.rateReason, n.amount, adv,
-            D.isZero(adv) ? null : reason, 'reference' in d ? d.reference : p.reference, 'notes' in d ? d.notes : p.notes, id);
+            D.isZero(adv) ? null : reason, 'reference' in d ? d.reference : p.reference, 'notes' in d ? d.notes : p.notes, n.cheque_no, n.cheque_bank, n.cheque_due_date, id);
         writeAllocations(id, allocs);
         audit.fromCtx(ctx, { action: 'purchasing.payment_updated', source: 'purchasing', entityType: 'pur_payment', entityId: id, details: { fields: Object.keys(d) } });
         return id;
@@ -145,8 +212,10 @@ function createPayments(services, C, I) {
         const t = treasuryOk(ctx, p.treasury_id, p.branch_id, p.currency_id, p.payment_method_id);
         if (!t.account_id) fail(409, 'TREASURY_ACCOUNT_MISSING', 'الخزينة غير مرتبطة بحساب محاسبي', { treasury: t.code });
         C.preflight(ctx, p.branch_id, p.pay_date);
+        const cheque = chequeOk(ctx, p, t);   // [v1.3.0 B6] الشيك لا يخفض البنك الآن ⇒ لا فحص متاح (يُفحص عند الصرف)
+        if (cheque && !services.cashBank) fail(409, 'TREASURY_MODULE_REQUIRED', 'السداد بشيك يتطلب وحدة الخزينة والبنوك');
         // المرحلة 8: الصرف يمر بمحرك الخزينة — التحقق من المتاح/السحب على المكشوف (تجاوز بصلاحية وسبب)
-        if (services.cashBank) services.cashBank.assertAvailable(ctx, t, p.amount, { reason: body.overdraftReason, docLabel: `pur_payment:${id}`, date: p.pay_date });
+        if (services.cashBank && !cheque) services.cashBank.assertAvailable(ctx, t, p.amount, { reason: body.overdraftReason, docLabel: `pur_payment:${id}`, date: p.pay_date });
         if (p.reference) {
           const dup = db.prepare("SELECT number FROM pur_payments WHERE treasury_id = ? AND status = 'posted' AND upper(trim(reference)) = upper(trim(?)) AND id <> ?").get(p.treasury_id, p.reference, id);
           if (dup) fail(409, 'DUPLICATE_PAYMENT_REFERENCE', 'مرجع السند (رقم الشيك/التحويل) مستخدم من قبل على نفس الخزينة', { existing: dup.number });
@@ -177,14 +246,19 @@ function createPayments(services, C, I) {
         });
         const advBase = parts[parts.length - 1];
         if (!D.isZero(adv)) gl.push(C.fcLine('advance', C.advanceAccountOf(s), p, adv, advBase));
-        gl.push(C.fcLine('treasury', t.account_id, p, D.canonical(D.neg(p.amount)), D.canonical(D.neg(PB))));
+        // [v1.3.0 B6] بشيك: سطر الخزينة يصير دائنًا على حساب الموردين للمورد (يقابل مدين سند الصرف الداخلي)
+        //   (سطر مقابلة بلا صافي: لا يذوب في سطور الفواتير على الحساب نفسه)
+        const raw = cheque ? [C.fcLine('ap', apAcc, p, D.canonical(D.neg(p.amount)), D.canonical(D.neg(PB)))] : [];
+        if (!cheque) gl.push(C.fcLine('treasury', t.account_id, p, D.canonical(D.neg(p.amount)), D.canonical(D.neg(PB))));
         gl.push(...fxLines(fxTotal));
-        const j = C.postJournal(ctx, { sourceKind: 'payment', sourceId: id, branchId: p.branch_id, date: p.pay_date, description: `سند صرف مورد ${num.number} — ${s.code}`, lines: gl });
+        const j = C.postJournal(ctx, { sourceKind: 'payment', sourceId: id, branchId: p.branch_id, date: p.pay_date, description: `سند صرف مورد ${num.number} — ${s.code}${cheque ? ` — شيك ${p.cheque_no}` : ''}`, lines: gl, rawLines: raw });
+        let v = null;
+        if (cheque) v = issueCheque(ctx, p, s, t, num.number, PB, apAcc, j, body);
         // حركة دفتر الخزينة مرتبطة بقيد المشتريات نفسه (لا قيد خزينة إضافي ⇒ لا ازدواج)
-        if (services.cashBank) services.cashBank.recordExternal(ctx, { treasuryId: t.id, date: p.pay_date, direction: 'out', amountFc: p.amount, amountBase: PB, sourceKind: 'supplier_payment', sourceId: id,
+        else if (services.cashBank) services.cashBank.recordExternal(ctx, { treasuryId: t.id, date: p.pay_date, direction: 'out', amountFc: p.amount, amountBase: PB, sourceKind: 'supplier_payment', sourceId: id,
           glSourceType: 'purchasing', glSourceId: j.journalId, glNumber: j.glNumber, reference: p.reference, description: `سند صرف مورد ${num.number} — ${s.code}` });
-        db.prepare(`UPDATE pur_payments SET status = 'posted', number = ?, series_id = ?, fiscal_year_id = ?, fiscal_period_id = ?, base_amount = ?, journal_id = ?, posted_by = ?, posted_at = ${stamp} WHERE id = ?`)
-          .run(num.number, num.seriesId, num.fiscalYearId, services.fiscal.assertOpen(p.pay_date).id, PB, j.journalId, ctx.user.id, id);
+        db.prepare(`UPDATE pur_payments SET status = 'posted', number = ?, series_id = ?, fiscal_year_id = ?, fiscal_period_id = ?, base_amount = ?, journal_id = ?, voucher_id = ?, posted_by = ?, posted_at = ${stamp} WHERE id = ?`)
+          .run(num.number, num.seriesId, num.fiscalYearId, services.fiscal.assertOpen(p.pay_date).id, PB, j.journalId, v ? v.id : null, ctx.user.id, id);
         for (const x of sets) {
           db.prepare(`INSERT INTO pur_settlements (settle_date, branch_id, supplier_id, kind, payment_id, invoice_id, currency_id, amount, discount, invoice_base, source_base, fx_base, journal_id, created_by)
             VALUES (?, ?, ?, 'payment', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.pay_date, p.branch_id, s.id, id, x.inv.id, p.currency_id, x.a.amount, x.a.discount, x.sInv, x.src, x.fx, j.journalId, ctx.user.id);
@@ -194,8 +268,9 @@ function createPayments(services, C, I) {
         if (!D.isZero(adv)) C.apEntry({ date: p.pay_date, branchId: p.branch_id, supplierId: s.id, ledger: 'advance', docKind: 'advance', docId: id, docNumber: num.number,
           accountId: C.advanceAccountOf(s), currencyId: p.currency_id, debitFc: adv, debit: advBase, journalId: j.journalId, description: p.advance_reason });
         audit.fromCtx(ctx, { action: 'purchasing.payment_posted', source: 'purchasing', entityType: 'pur_payment', entityId: id, details: { number: num.number, supplier: s.code, treasury: t.code,
-          amount: p.amount, currency: C.cur(p.currency_id).code, rate: p.rate, base: PB, advance: adv, fx: fxTotal, glNumber: j.glNumber, invoices: sets.map((x) => ({ invoice: x.inv.number, amount: x.a.amount, discount: x.a.discount })) } });
-        return { id, number: num.number, glNumber: j.glNumber, baseAmount: PB, advance: adv, fx: fxTotal };
+          amount: p.amount, currency: C.cur(p.currency_id).code, rate: p.rate, base: PB, advance: adv, fx: fxTotal, glNumber: j.glNumber, invoices: sets.map((x) => ({ invoice: x.inv.number, amount: x.a.amount, discount: x.a.discount })),
+          ...(v ? { cheque: p.cheque_no, chequeDue: p.cheque_due_date, voucher: v.number, voucherGlNumber: v.glNumber } : {}) } });
+        return { id, number: num.number, glNumber: j.glNumber, baseAmount: PB, advance: adv, fx: fxTotal, ...(v ? { voucherId: v.id, voucherNumber: v.number } : {}) };
       });
     },
     reverse(ctx, id, body = {}) {
@@ -205,16 +280,32 @@ function createPayments(services, C, I) {
         const p = payVisible(ctx, id);
         if (p.status !== 'posted') fail(409, 'NOT_POSTED', 'السند غير مرحّل');
         if (db.prepare("SELECT 1 FROM pur_settlements WHERE payment_id = ? AND kind = 'advance' AND reversed = 0").get(id)) fail(409, 'ADVANCE_APPLIED', 'الدفعة المقدمة مطبقة على فواتير؛ ألغِ التطبيق أولًا');
+        const rf = db.prepare("SELECT f.number FROM pur_refund_lines l JOIN pur_refunds f ON f.id = l.refund_id WHERE l.payment_id = ? AND f.status = 'posted' LIMIT 1").get(id);
+        if (rf) fail(409, 'SOURCE_HAS_REFUNDS', 'استُرد من هذه الدفعة المقدمة مبلغ نقدًا؛ اعكس مستند الاسترداد أولًا', { refund: rf.number });   // [v1.3.0 A1]
+        const ch = p.voucher_id ? db.prepare('SELECT * FROM trs_cheques WHERE voucher_id = ?').get(p.voucher_id) : null;
+        if (ch && ch.status === 'cleared') fail(409, 'CHEQUE_CLEARED', 'شيك السداد صُرف من البنك؛ لا يُعكس السند — صحّح بمستند جديد (إشعار مدين/استرداد)', { cheque: ch.cheque_no, date: ch.status_date });
+        if (ch && !['issued', 'delivered', 'presented'].includes(ch.status)) fail(409, 'CHEQUE_IN_PROCESS', 'حالة الشيك لا تسمح بالعكس', { cheque: ch.cheque_no, status: ch.status });
         const date = d.date || (C.today() > p.pay_date ? C.today() : p.pay_date);
         if (date < p.pay_date) fail(409, 'REVERSAL_DATE', 'تاريخ العكس لا يسبق تاريخ السند');
         C.preflight(ctx, p.branch_id, date);
-        if (services.cashBank) services.cashBank.assertUnmatched('supplier_payment', id);
+        if (services.cashBank && !p.voucher_id) services.cashBank.assertUnmatched('supplier_payment', id);
         const j = C.reverseJournal(ctx, p.journal_id, { date, description: `عكس سند صرف ${p.number}` });
-        if (services.cashBank) services.cashBank.reverseMoves('supplier_payment', id, { date, glSourceType: 'purchasing', glSourceId: j.journalId, glNumber: j.glNumber, description: `عكس سند صرف ${p.number}` });
+        if (p.voucher_id) {
+          // [v1.3.0 B6] عكس سند الصرف الداخلي (الشيك «ملغى» بحدث موثق) ثم حركات الدفتر مرآةً كلٌّ بقيد عكسه (خزينة/مشتريات)
+          services.cashBank.vouchers.reverse(ctx, 'payment', p.voucher_id, { reason: d.reason, date, ...(body.periodReason ? { periodReason: body.periodReason } : {}) }, { internal: true });
+          const v = db.prepare('SELECT reversal_journal_id FROM trs_vouchers WHERE id = ?').get(p.voucher_id);
+          for (const e of db.prepare("SELECT * FROM pur_ap_entries WHERE doc_kind IN ('payment', 'advance') AND doc_id = ? ORDER BY id").all(id)) {
+            C.apEntry({ date, branchId: e.branch_id, supplierId: e.supplier_id, ledger: e.ledger, docKind: 'reversal', docId: id, docNumber: p.number, accountId: e.account_id, currencyId: e.currency_id,
+              debitFc: e.credit_fc, creditFc: e.debit_fc, debit: e.credit, credit: e.debit, glSource: e.gl_source, journalId: e.gl_source === 'treasury' ? v.reversal_journal_id : j.journalId,
+              description: `عكس ${e.doc_number}` });
+          }
+        } else if (services.cashBank) services.cashBank.reverseMoves('supplier_payment', id, { date, glSourceType: 'purchasing', glSourceId: j.journalId, glNumber: j.glNumber, description: `عكس سند صرف ${p.number}` });
         db.prepare(`UPDATE pur_settlements SET reversed = 1, reversal_reason = ?, reversal_journal_id = ?, reversed_by = ?, reversed_at = ${stamp} WHERE payment_id = ? AND kind = 'payment' AND reversed = 0`)
           .run(d.reason, j.journalId, ctx.user.id, id);
-        C.reverseApEntries('payment', id, { date, journalId: j.journalId, number: p.number });
-        C.reverseApEntries('advance', id, { date, journalId: j.journalId, number: p.number });
+        if (!p.voucher_id) {
+          C.reverseApEntries('payment', id, { date, journalId: j.journalId, number: p.number });
+          C.reverseApEntries('advance', id, { date, journalId: j.journalId, number: p.number });
+        }
         db.prepare(`UPDATE pur_payments SET status = 'reversed', reversal_reason = ?, reversal_journal_id = ?, reversed_by = ?, reversed_at = ${stamp} WHERE id = ?`).run(d.reason, j.journalId, ctx.user.id, id);
         audit.fromCtx(ctx, { action: 'purchasing.payment_reversed', source: 'purchasing', entityType: 'pur_payment', entityId: id, details: { number: p.number, reason: d.reason, date, glNumber: j.glNumber } });
         return { id, number: p.number, glNumber: j.glNumber };
@@ -228,7 +319,7 @@ function createPayments(services, C, I) {
       return { id: p.id, number: p.number, status: p.status, branchId: p.branch_id, supplierId: s.id, supplier: { id: s.id, code: s.code, nameAr: s.name_ar, nameEn: s.name_en }, treasury: t,
         treasuryId: p.treasury_id, paymentMethodId: p.payment_method_id, payDate: p.pay_date, currencyId: p.currency_id, currency: C.cur(p.currency_id).code, rate: p.rate, rateSource: p.rate_source,
         amount: p.amount, advanceAmount: p.advance_amount, advanceReason: p.advance_reason, advanceRemaining: p.status === 'posted' ? adv.fc : null, baseAmount: p.base_amount, baseCurrency: C.base().code,
-        reference: p.reference, notes: p.notes, glNumber: C.journalNumber(p.journal_id), reversalGlNumber: C.journalNumber(p.reversal_journal_id), gl: C.glOf(p.journal_id),
+        reference: p.reference, notes: p.notes, chequeNo: p.cheque_no, chequeBank: p.cheque_bank, chequeDueDate: p.cheque_due_date, ...chequeInfo(p), glNumber: C.journalNumber(p.journal_id), reversalGlNumber: C.journalNumber(p.reversal_journal_id), gl: C.glOf(p.journal_id),
         reversalReason: p.reversal_reason, postedBy: userName(p.posted_by), postedAt: p.posted_at,
         allocations: db.prepare('SELECT l.*, i.number, i.supplier_invoice_no, i.total, i.due_date FROM pur_payment_lines l JOIN pur_invoices i ON i.id = l.invoice_id WHERE l.payment_id = ? ORDER BY l.id').all(id)
           .map((l) => ({ invoiceId: l.invoice_id, number: l.number, supplierInvoiceNo: l.supplier_invoice_no, invoiceTotal: l.total, dueDate: l.due_date, amount: l.amount, discount: l.discount })),
@@ -250,7 +341,8 @@ function createPayments(services, C, I) {
       const rows = db.prepare(`SELECT p.*, s.code supplier_code, s.name_ar, s.name_en, t.code treasury_code, c.code currency_code FROM pur_payments p JOIN pur_suppliers s ON s.id = p.supplier_id
         JOIN treasuries t ON t.id = p.treasury_id JOIN currencies c ON c.id = p.currency_id WHERE ${w.join(' AND ')} ORDER BY p.pay_date DESC, p.id DESC LIMIT ? OFFSET ?`).all(...p, limit, offset);
       return { total, limit, offset, items: rows.map((x) => ({ id: x.id, number: x.number, status: x.status, payDate: x.pay_date, supplierCode: x.supplier_code, supplierNameAr: x.name_ar,
-        supplierNameEn: x.name_en, treasuryCode: x.treasury_code, currency: x.currency_code, amount: x.amount, advanceAmount: x.advance_amount, reference: x.reference })) };
+        supplierNameEn: x.name_en, treasuryCode: x.treasury_code, currency: x.currency_code, amount: x.amount, advanceAmount: x.advance_amount, reference: x.reference,
+        chequeNo: x.cheque_no, chequeDueDate: x.cheque_due_date })) };
     },
   };
 
@@ -258,7 +350,9 @@ function createPayments(services, C, I) {
   function advanceRemaining(p) {
     const base0 = db.prepare("SELECT dec_sum(debit) d FROM pur_ap_entries WHERE doc_kind = 'advance' AND doc_id = ? AND ledger = 'advance'").get(p.id).d || '0';
     const u = db.prepare("SELECT dec_sum(amount) a, dec_sum(source_base) b FROM pur_settlements WHERE payment_id = ? AND kind = 'advance' AND reversed = 0").get(p.id);
-    return { fc: D.canonical(D.sub(p.advance_amount, u.a || '0')), base: D.canonical(D.sub(base0, u.b || '0')) };
+    // [v1.3.0 A1] والمسترد نقدًا من الدفعة المقدمة
+    const r = db.prepare("SELECT dec_sum(l.amount) a, dec_sum(l.source_base) b FROM pur_refund_lines l JOIN pur_refunds f ON f.id = l.refund_id WHERE l.payment_id = ? AND f.status = 'posted'").get(p.id);
+    return { fc: D.canonical(D.sub(D.sub(p.advance_amount, u.a || '0'), r.a || '0')), base: D.canonical(D.sub(D.sub(base0, u.b || '0'), r.b || '0')) };
   }
   function settleCommon(ctx, invoiceId, amount, onDate, sourceDate) {
     const inv = I.invoices.row(invoiceId);
@@ -342,7 +436,7 @@ function createPayments(services, C, I) {
     });
   }
 
-  return { payments, applyAdvance, applyCredit, unapply, advanceRemaining };
+  return { payments, applyAdvance, applyCredit, unapply, advanceRemaining, chequeHooks };
 }
 
 module.exports = { createPayments };
